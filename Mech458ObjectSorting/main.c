@@ -22,6 +22,8 @@ volatile uint8_t pending_events = 0;
 volatile uint8_t paused_flag = 1;
 
 
+volatile uint16_t min_Reading = 1023;
+
 //debugging
 volatile uint8_t reflective_interrupt_count = 0;
 volatile uint8_t bucket_interrupt_count = 0;
@@ -72,7 +74,7 @@ int main(int argc, char *argv[])
     EICRA |= _BV(ISC11);
     EIMSK |= _BV(INT1);
 
-    EICRA |= _BV(ISC21) | _BV(ISC20);
+    EICRA |= _BV(ISC21);
     EIMSK |= _BV(INT2);
 
     EICRA |= _BV(ISC31);
@@ -92,7 +94,11 @@ int main(int argc, char *argv[])
         ev = pending_events;
         pending_events = 0; 
         sei();
-        
+        //continuously poll adc for minium value seen
+        uint16_t reading = read_adc();
+        if(reading < min_Reading){
+            min_Reading = reading;
+        }
         if (tim4_exp)      { do_rampdown();}
         if (ev & EV_PAUSE)     { toggle_pause(); }
 
@@ -101,31 +107,9 @@ int main(int argc, char *argv[])
         if (ev & EV_BUCKET)     {do_bucket_stage();}
     }
 }
-
+//on falling edge (object leaving) just clear minimum reading and classify
 void do_reflective_stage(){
     LCDClear();
-
-    // variable to store lowest val seen by ADC
-    uint16_t min_Reading = 1023;
-    //I have determined that multiple interrupts are triggered for single block
-    //tracking the number of samples (samples only taken when block in front of sensor!)
-    //seems to fix the issue. no blocks are missed.
-    uint16_t sample_count = 0;
-    // while an object is infront of sensor
-    while ((PIND & OR) != 0)
-    {
-        uint16_t result = read_adc();
-
-        sample_count++;
-        if (result < min_Reading)
-        {
-            min_Reading = result;
-        }
-    }
-    //return if no samples taken
-    if(sample_count == 0){
-        return;
-    }
 
     link *NewLink;
     initLink(&NewLink);
@@ -160,6 +144,8 @@ void do_reflective_stage(){
 
     enqueue(&head, &tail, &NewLink);
 
+    min_Reading = 1023;
+
 }
 
 
@@ -186,6 +172,10 @@ void do_bucket_stage(){
 
     // to rotate
     table_entry entry = rotation_table[current_region][target];
+    //before rotating to next position, give the last object a few ms to fall into the buckets center
+    //note that the belt is stopped here but the last object is still falling from the belt into the bucket
+    //we want to hold the bucket in position while this happens (wait 60 milliseconds)
+    uTimer(60000);
     if (entry.steps == 50)
     {
         stepper_step = s_curve_50(entry.dir, stepper_step);
