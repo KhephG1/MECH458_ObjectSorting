@@ -10,26 +10,39 @@
 #include <avr/io.h>
 #include <stdlib.h>
 
+
+#define EV_REFLECTIVE _BV(0)
+#define EV_BUCKET     _BV(1)
+#define EV_PAUSE      _BV(2)
+#define EV_STOP       _BV(3)
+
+
 // global variable holds current state of system
-volatile State STATE;
+volatile uint8_t pending_events = 0;
 volatile uint8_t paused_flag = 1;
-volatile uint8_t rampdown_flag = 0; 
+
+
+//debugging
+volatile uint8_t reflective_interrupt_count = 0;
+volatile uint8_t bucket_interrupt_count = 0;
+
+link *head;
+link *tail;
+
+static uint8_t wh_count, bl_count, al_count, st_count;
+
+void do_bucket_stage();
+void do_reflective_stage();
+void do_rampdown();
+void toggle_pause();
+
 int main(int argc, char *argv[])
 {
 
     CLKPR = 0x80;
     CLKPR = 0x01;
 
-    link *head;
-    link *tail;
     setup(&head, &tail);
-
-    STATE = 0;
-	uint8_t wh_count = 0;
-	uint8_t bl_count = 0;
-	uint8_t al_count = 0;
-	uint8_t st_count = 0;
-	
 
     cli();
     init_breadboard_io();
@@ -48,10 +61,10 @@ int main(int argc, char *argv[])
         ;
     LCDClear();
     LCDWriteStringXY(0,0,"Started: Homing");
-    mTimer(100);
+    uTimer(50000);
     while ((PIND & 0x2) == 0)
         ;
-    mTimer(100);
+    uTimer(50000);
 
     EICRA |= _BV(ISC01) | _BV(ISC00);
     EIMSK |= _BV(INT0);
@@ -69,47 +82,49 @@ int main(int argc, char *argv[])
     // start the belt
     forward();
 
-POLLING_STAGE:
-    PORTL = 0 << 4;
-    switch (STATE)
-    {
-    case (POLLING):
-        if(tim4_exp == 1){
-            goto RAMPDOWN;
-        }
-        goto POLLING_STAGE;
-        break;
-    case (REFLECTIVE):
-        goto REFLECTIVE_STAGE;
-        break;
-    case (BUCKET):
-        goto BUCKET_STAGE;
-        break;
-    case (PAUSED):
-        goto PAUSED;
-        break;
-    default:
-        goto POLLING_STAGE;
-        break;
+    for (;;) {
+        uint8_t ev;
+        //prevent the race condition
+        //ev grabs pending events
+        //interrupt fires which modifies pending events
+        //pending events immediately cleared losing the flag
+        cli();
+        ev = pending_events;
+        pending_events = 0; 
+        sei();
+        
+        if (tim4_exp)      { do_rampdown();}
+        if (ev & EV_PAUSE)     { toggle_pause(); }
+
+        // priority = physical order on the belt
+        if (ev & EV_REFLECTIVE) {do_reflective_stage();}
+        if (ev & EV_BUCKET)     {do_bucket_stage();}
     }
+}
 
-REFLECTIVE_STAGE:
-    // set status LED for reflective stage
-    PORTL = 1 << 4;
-
+void do_reflective_stage(){
     LCDClear();
 
     // variable to store lowest val seen by ADC
     uint16_t min_Reading = 1023;
-
+    //I have determined that multiple interrupts are triggered for single block
+    //tracking the number of samples (samples only taken when block in front of sensor!)
+    //seems to fix the issue. no blocks are missed.
+    uint16_t sample_count = 0;
     // while an object is infront of sensor
     while ((PIND & OR) != 0)
     {
         uint16_t result = read_adc();
+
+        sample_count++;
         if (result < min_Reading)
         {
             min_Reading = result;
         }
+    }
+    //return if no samples taken
+    if(sample_count == 0){
+        return;
     }
 
     link *NewLink;
@@ -131,7 +146,7 @@ REFLECTIVE_STAGE:
         NewLink->e.itemCode = STEEL;
         LCDWriteStringXY(0, 1, "STEEL");
     }
-    else if (min_Reading < 955)
+    else if (min_Reading < 960)
     {
         // found white!
         NewLink->e.itemCode = WHITE;
@@ -145,13 +160,10 @@ REFLECTIVE_STAGE:
 
     enqueue(&head, &tail, &NewLink);
 
-    // Reset the state variable
-    STATE = POLLING;
-    goto POLLING_STAGE;
+}
 
-BUCKET_STAGE:
-    // set status LED for bucket stage
-    PORTL = 2 << 4;
+
+void do_bucket_stage(){
     // an object has hit the EX sensor: stop the belt
     break_hi();
     link *current_object = NULL;
@@ -166,16 +178,12 @@ BUCKET_STAGE:
     if (current_object == NULL)
     {
         forward();
-        STATE = POLLING;
-        goto POLLING_STAGE;
+        return;
     }
 
     // LCDWriteInt(current_object->e.itemCode, 1);
     ObjectType target = current_object->e.itemCode;
-	
 
-		
-    // look in the rotation table for the amount of steps and direction we need
     // to rotate
     table_entry entry = rotation_table[current_region][target];
     if (entry.steps == 50)
@@ -185,6 +193,8 @@ BUCKET_STAGE:
     else if (entry.steps == 100)
     {
         stepper_step = s_curve_100(entry.dir, stepper_step);
+    }else{
+
     }
     // update the current region to the one we just rotated to
     current_region = target;
@@ -202,10 +212,11 @@ BUCKET_STAGE:
 	}
     // make sure to free the memory for the link
     free(current_object);
-    STATE = POLLING;
-    goto POLLING_STAGE;
+    //todo figure out why two blocks are being read and how to fix it
+}
 
-PAUSED:
+
+void toggle_pause(){
     if(paused_flag == 0){
         break_hi();
         uint8_t length = size(&head, &tail);
@@ -222,12 +233,9 @@ PAUSED:
         LCDClear();
         paused_flag = 0;
     }
-    // todo implement paused
-    STATE = POLLING;
-    goto POLLING_STAGE;
+}
 
-RAMPDOWN:
-    PORTL = 3 << 4;
+void do_rampdown(){
     break_hi();
     cli();
     LCDClear();
@@ -236,29 +244,38 @@ RAMPDOWN:
     LCDWriteIntXY(3,1,bl_count,2);
     LCDWriteIntXY(6,1,st_count,2);
     LCDWriteIntXY(9,1,al_count,2);
-    // todo implement end
-    return (0);
+    while (1);
 }
 
+
+
 ISR(INT0_vect) {
-    mTimer(20);
+    uTimer(20000);
     while((PIND & 0x01) == 1);
-    mTimer(20);
+    uTimer(20000);
     LCDClear();
     LCDWriteStringXY(0,0,"Stop in 5s");
     mstartTimerOneShot(5000);
 }
 
 ISR(INT1_vect) {
-    mTimer(20);
+    uTimer(20000);
     while((PIND & 0x02) == 0);
-    mTimer(20);
-    STATE = PAUSED;
+    uTimer(20000);
+    pending_events |= EV_PAUSE;
 }
 
-ISR(INT2_vect) { STATE = REFLECTIVE; }
 
-ISR(INT3_vect) { STATE = BUCKET; }
+
+ISR(INT2_vect) { 
+    pending_events |= EV_REFLECTIVE; 
+    reflective_interrupt_count++;
+}
+
+ISR(INT3_vect) { 
+    pending_events |= EV_BUCKET; 
+    bucket_interrupt_count++;
+}
 
 ISR(BADISR_vect)
 {
@@ -267,3 +284,5 @@ ISR(BADISR_vect)
     while (1)
         ;
 }
+
+
