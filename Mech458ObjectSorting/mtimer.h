@@ -79,4 +79,7 @@ void mstartTimerOneShot(uint16_t millis);
  */
 void mtimerInit(void);
 
+void init_system_tick(void);
+uint32_t millis_now(void);
+
 #endif

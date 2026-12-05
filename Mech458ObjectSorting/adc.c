@@ -24,6 +24,13 @@ volatile uint8_t adc_vref = 0;
 volatile uint16_t ADC_result = 0;
 volatile uint8_t ADC_result_flag = 0;
 
+static volatile uint8_t capture_active = 0;
+
+static volatile uint16_t capture_min = 1023;
+static volatile uint16_t capture_samples = 0;
+
+#define ADC_SAMPLE_OCR2A 38
+
 int16_t init_adc(ADC_MODE_t mode, ADC_VREF_t vref, ADC_INTERRUPT_STATUS_t irq,
                  ADC_BITWIDTH_t bits)
 {
@@ -136,15 +143,149 @@ float adc_code_to_volts(int16_t adc_code)
     return 0.0f;
 }
 
+
+
+int16_t init_adc_timed_capture(ADC_VREF_t vref)
+{
+    uint8_t ref_bits;
+
+    switch (vref)
+    {
+        case AVCC:
+            ref_bits = _BV(REFS0);
+            break;
+
+        case AREF:
+            ref_bits = 0;
+            break;
+
+        case V1_1:
+            ref_bits = _BV(REFS1);
+            break;
+
+        case V2_56:
+            ref_bits = _BV(REFS1) | _BV(REFS0);
+            break;
+
+        default:
+            return -1;
+    }
+
+    // ADC0, right adjusted, 10-bit conversion
+    ADMUX = ref_bits;
+
+    // ADC0 does not require MUX5.
+    // Disable automatic triggering.
+    ADCSRB &= ~(
+        _BV(MUX5) |
+        _BV(ADTS2) |
+        _BV(ADTS1) |
+        _BV(ADTS0)
+    );
+
+    // Enable ADC and ADC interrupt.
+    // Prescaler = 64, giving 125 kHz ADC clock.
+    ADCSRA = _BV(ADEN) |
+             _BV(ADIE) |
+             _BV(ADPS2) |
+             _BV(ADPS1);
+
+    ADCSRA |= _BV(ADIF);
+
+    bitwidth = 10;
+    adc_mode = ONE_SHOT;
+    adc_vref = vref;
+
+    ADC_result = 0;
+    ADC_result_flag = 0;
+
+    capture_active = 0;
+    capture_min = 1023;
+    capture_samples = 0;
+
+    // Configure Timer 2 in CTC mode.
+    // Timer is initially stopped.
+    TCCR2B = 0;
+    TCCR2A = _BV(WGM21);
+
+    TCNT2 = 0;
+    OCR2A = ADC_SAMPLE_OCR2A;
+
+    TIMSK2 = 0;
+    TIFR2 = _BV(OCF2A);
+
+    return 0;
+}
+
+void adc_capture_begin_isr(void)
+{
+    if (capture_active)
+        return;
+
+    capture_min = 1023;
+    capture_samples = 0;
+    capture_active = 1;
+
+    // Reset the sampling timer.
+    TCNT2 = 0;
+    TIFR2 = _BV(OCF2A);
+
+    // Enable Timer 2 compare interrupt.
+    TIMSK2 |= _BV(OCIE2A);
+
+    // Start Timer 2 with a 1024 prescaler.
+    TCCR2B = _BV(CS22) |
+             _BV(CS21) |
+             _BV(CS20);
+
+    // Take the first sample immediately.
+    if (!(ADCSRA & _BV(ADSC)))
+    {
+        ADCSRA |= _BV(ADSC);
+    }
+}
+
+uint8_t adc_capture_end_isr(
+    uint16_t *minimum,
+    uint16_t *samples)
+{
+    if (!capture_active)
+        return 0;
+
+    capture_active = 0;
+
+    // Stop Timer 2.
+    TCCR2B = 0;
+    TIMSK2 &= ~_BV(OCIE2A);
+
+    *minimum = capture_min;
+    *samples = capture_samples;
+
+    return 1;
+}
+
+ISR(TIMER2_COMPA_vect)
+{
+    if (capture_active &&
+        !(ADCSRA & _BV(ADSC)))
+    {
+        ADCSRA |= _BV(ADSC);
+    }
+}
+
 ISR(ADC_vect)
 {
-    if (bitwidth == 8)
-    {
-        ADC_result = ADCH;
-    }
-    else
-    {
-        ADC_result = ADC;
-    }
+    uint16_t reading = ADC;
+
+    ADC_result = reading;
     ADC_result_flag = 1;
+
+    if (capture_active)
+    {
+        if (reading < capture_min)
+        {
+            capture_min = reading;
+        }
+        capture_samples++;
+    }
 }

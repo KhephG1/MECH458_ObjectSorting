@@ -27,6 +27,9 @@ typedef struct
 {
     ObjectType itemCode;
     char stage;
+    uint8_t event_type;
+    uint16_t adc_min;
+    uint16_t adc_samples;
 } element;
 
 /* link

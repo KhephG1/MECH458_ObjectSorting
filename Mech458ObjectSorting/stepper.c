@@ -15,6 +15,16 @@
 
 uint8_t stepper_step = 1;
 uint8_t current_region = BLACK;
+
+static volatile uint8_t async_active = 0;
+static volatile uint8_t async_done = 0;
+
+static volatile uint8_t async_dir;
+static volatile uint8_t async_steps;
+static volatile uint8_t async_index;
+
+static const uint16_t * volatile async_profile;
+
 // optimized full steps for more robust stepping. keep coils energized for all
 // steps
 const uint8_t portA_table[4] = {
@@ -46,6 +56,7 @@ static const uint16_t scurve_100_us[100] = {
     4930, 4975, 5050, 5161, 5312, 5512, 5770, 6097, 6509, 7027,
     7680, 8506, 9555, 10890, 12571, 14616, 16900, 19033, 20456, 20960
 };
+
 // rotation_table[start][destination]
 const table_entry rotation_table[4][4] = {
     //               to BLACK,to ALUMINIUM,to WHITE,to STEEL
@@ -106,6 +117,71 @@ uint8_t stepper_state_step(uint8_t current_step, uint8_t dir)
     return next_step;
 }
 
+void stepper_async_init(void)
+{
+    TCCR5A = 0;
+    TCCR5B = _BV(WGM52);
+
+    TIMSK5 &= ~_BV(OCIE5A);
+    TIFR5 = _BV(OCF5A);
+
+    async_active = 0;
+    async_done = 0;
+}
+
+uint8_t stepper_start_scurve(uint8_t dir, uint8_t steps)
+{
+    const uint16_t *profile;
+
+    if (steps == 50)
+    {
+        profile = scurve_50_us;
+    }
+    else if (steps == 100)
+    {
+        profile = scurve_100_us;
+    }
+    else
+    {
+        return 0;
+    }
+
+    uint8_t old_sreg = SREG;
+    cli();
+
+    if (async_active)
+    {
+        SREG = old_sreg;
+        return 0;
+    }
+
+    async_profile = profile;
+    async_dir = dir;
+    async_steps = steps;
+    async_index = 1;
+
+    async_active = 1;
+    async_done = 0;
+
+    // Execute the first step immediately.
+    stepper_step = stepper_state_step(stepper_step, dir);
+    PORTA = portA_table[stepper_step - 1];
+
+    TCNT5 = 0;
+    OCR5A = async_profile[0] - 1;
+
+    TIFR5 = _BV(OCF5A);
+    TIMSK5 |= _BV(OCIE5A);
+
+    // CTC mode, prescaler 8 (1 us per timer count).
+    TCCR5B = _BV(WGM52) | _BV(CS51);
+
+    SREG = old_sreg;
+
+    return 1;
+}
+
+
 uint8_t rotate(uint8_t dir, uint8_t steps, uint8_t current_step)
 {
     while (steps > 0)
@@ -148,4 +224,54 @@ int8_t home_on_black(void)
     }
     current_region = BLACK;
     return 0;
+}
+
+ISR(TIMER5_COMPA_vect)
+{
+    if (!async_active)
+    {
+        TCCR5B = 0;
+        TIMSK5 &= ~_BV(OCIE5A);
+        return;
+    }
+
+    if (async_index < async_steps)
+    {
+        stepper_step = stepper_state_step(
+            stepper_step,
+            async_dir
+        );
+
+        PORTA = portA_table[stepper_step - 1];
+
+        OCR5A = async_profile[async_index] - 1;
+
+        async_index++;
+    }
+    else
+    {
+        TCCR5B = 0;
+        TIMSK5 &= ~_BV(OCIE5A);
+
+        async_active = 0;
+        async_done = 1;
+    }
+}
+
+uint8_t stepper_take_done(void)
+{
+    uint8_t old_sreg = SREG;
+    cli();
+
+    uint8_t result = async_done;
+    async_done = 0;
+
+    SREG = old_sreg;
+
+    return result;
+}
+
+uint8_t stepper_is_busy(void)
+{
+    return async_active;
 }

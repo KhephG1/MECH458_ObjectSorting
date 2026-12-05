@@ -79,4 +79,13 @@ int16_t read_adc();
  */
 float adc_code_to_volts(int16_t adc_code);
 
+int16_t init_adc_timed_capture(ADC_VREF_t vref);
+
+void adc_capture_begin_isr(void);
+
+uint8_t adc_capture_end_isr(
+    uint16_t *minimum,
+    uint16_t *samples
+);
+
 #endif

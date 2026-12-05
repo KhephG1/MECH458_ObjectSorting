@@ -15,7 +15,7 @@
 // on avr you can use the ISR macro to assign a handler for your interrupts
 // you give the macro the vector that you would like your ISR to be triggered
 // for
-
+static volatile uint32_t system_millis = 0;
 // oneshot timer
 volatile uint8_t tim4_exp = 0;
 ISR(TIMER4_COMPA_vect)
@@ -27,8 +27,8 @@ ISR(TIMER4_COMPA_vect)
 volatile uint8_t tim3_exp = 0;
 ISR(TIMER3_COMPA_vect)
 {
-    // set tim_3_exp flag to 1
     tim3_exp = 1;
+    system_millis++;
 }
 
 static inline uint16_t ms_to_ocr(uint16_t ms)
@@ -117,4 +117,33 @@ void mTimer(uint16_t count)
     }
 
     return;
+}
+
+
+
+void init_system_tick(void)
+{
+    TCCR3A = 0;
+    TCCR3B = 0;
+
+    TCNT3 = 0;
+    OCR3A = 999;
+
+    TIFR3 = _BV(OCF3A);
+    TIMSK3 |= _BV(OCIE3A);
+
+    // CTC mode, prescaler 8
+    TCCR3B = _BV(WGM32) | _BV(CS31);
+}
+
+uint32_t millis_now(void)
+{
+    uint8_t old_sreg = SREG;
+    cli();
+
+    uint32_t result = system_millis;
+
+    SREG = old_sreg;
+
+    return result;
 }

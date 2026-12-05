@@ -91,4 +91,12 @@ uint8_t s_curve_50(uint8_t dir, uint8_t current_step);
  * dir, current_step and the return value are the same as for s_curve_50().
  */
 uint8_t s_curve_100(uint8_t dir, uint8_t current_step);
+
+void stepper_async_init(void);
+
+uint8_t stepper_start_scurve(uint8_t dir, uint8_t steps);
+
+uint8_t stepper_take_done(void);
+
+uint8_t stepper_is_busy(void);
 #endif
