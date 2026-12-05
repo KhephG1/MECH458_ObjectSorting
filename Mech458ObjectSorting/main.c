@@ -361,7 +361,7 @@ static void bucket_task(void)
 
             active_entry = rotation_table[current_region][active_target];
 
-            bucket_deadline = millis_now() + 150U;
+            bucket_deadline = millis_now() + 125U;
 
             bucket_state = OBJECT_FALLING;
 
