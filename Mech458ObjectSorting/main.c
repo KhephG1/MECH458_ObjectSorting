@@ -22,54 +22,15 @@
 
 #define DEBOUNCE_MS (60)
 
-// global variable holds current state of system
-volatile uint8_t pending_events = 0;
-volatile uint8_t paused_flag = 1;
 
-volatile uint16_t min_Reading = 1023;
+#define OBJECT_TRANSFER_MS 150U
+#define OBJECT_TRANSFER_US 150000UL
 
-volatile uint16_t button_1_debounce = 0;
-volatile uint8_t button_1_wait_release = 0;
-
-//debugging
-volatile uint8_t reflective_interrupt_count = 0;
-volatile uint8_t bucket_interrupt_count = 0;
-
-link *head;
-link *tail;
-
-static link *measurement_head;
-static link *measurement_tail;
-
-static uint8_t wh_count = 0;
-static uint8_t bl_count = 0;
-static uint8_t al_count = 0;
-static uint8_t st_count = 0;
-
-static uint8_t pending_bucket_requests = 0;
-static uint8_t pending_pause_events = 0;
-static uint8_t stop_request_pending = 0;
-
-static uint8_t system_paused = 0;
-static uint8_t stop_armed = 0;
-static uint8_t task_fault = 0;
-
-static void reflective_task(void);
-static void control_task(void);
-static void stop_task(void);
-static void reflective_task(void);
-static void event_task(void);
-static void bucket_task(void);
-
-static void pause_task(void);
-typedef enum
-{
+//FSM enums
+typedef enum {
     BUCKET_IDLE,
-    OBJECT_FALLING,
-    BUCKET_MOVING,
-    BUCKET_COMPLETE
+    BUCKET_WAITING_FOR_ALIGNMENT
 } BucketState;
-
 typedef enum {
     PAUSE_IDLE,
     PAUSE_DEBOUNCE_PRESS,
@@ -77,20 +38,69 @@ typedef enum {
     PAUSE_DEBOUNCE_RELEASE
 } PauseState;
 
+// global variable holds current state of system
+static uint8_t system_paused = 0;
+static uint8_t stop_armed = 0;
+static uint8_t task_fault = 0;
+//pause fsm
 static PauseState pause_state = PAUSE_IDLE;
-
 static volatile uint8_t pause_edge_pending = 0;
 static uint32_t pause_timer = 0;
-
-
+//bucket fsm
 static BucketState bucket_state = BUCKET_IDLE;
+static link *bucket_candidate = NULL;
+static link *bucket_in_transit = NULL;
+static uint32_t transfer_start_ms = 0;
+static uint8_t transfer_active = 0;
+//object queue
+link *head;
+link *tail;
+//measurement queue
+static link *measurement_head;
+static link *measurement_tail;
+// block count variables
+static uint8_t wh_count = 0;
+static uint8_t bl_count = 0;
+static uint8_t al_count = 0;
+static uint8_t st_count = 0;
+//scheduler variables
+static uint8_t pending_bucket_requests = 0;
+static uint8_t pending_pause_events = 0;
+static uint8_t stop_request_pending = 0;
+//debugging
+volatile uint8_t reflective_interrupt_count = 0;
+volatile uint8_t bucket_interrupt_count = 0;
+//function declarations
+static void reflective_task(void);
+static void control_task(void);
+static void stop_task(void);
+static void reflective_task(void);
+static void event_task(void);
+static void bucket_task(void);
+static void pause_task(void);
 
-static link *active_object = NULL;
-static ObjectType active_target;
-static table_entry active_entry;
 
-static uint32_t bucket_deadline;
 
+
+static uint8_t bucket_choose_direction(ObjectType target)
+{
+    static const uint8_t target_positions[4] = {
+        0, 50, 100, 150
+    };
+
+    StepperMotion motion;
+    stepper_get_motion(&motion);
+
+    uint8_t target_position = target_positions[target];
+
+    uint8_t cw_distance =
+        (target_position + 200U - motion.position_steps) % 200U;
+
+    uint8_t ccw_distance =
+        (motion.position_steps + 200U - target_position) % 200U;
+
+    return (cw_distance <= ccw_distance) ? CW : CCW;
+}
 
 int main(void)
 {
@@ -175,14 +185,12 @@ int main(void)
 
             while (1);
         }
-
         event_task();
+        control_task();
         bucket_task();
         reflective_task();
-        control_task();
         pause_task();
         stop_task();
-        //button 2 is a kill switch. no need to reenable interrupt
     }
 }
 
@@ -208,6 +216,7 @@ static void event_task(void)
             return;
 
         case EVENT_BUCKET:
+            break_hi();
             pending_bucket_requests++;
             break;
         case EVENT_PAUSE:
@@ -311,13 +320,13 @@ static void control_task(void)
             LCDWriteIntXY(9,1,al_count,2);
             LCDWriteIntXY(12,1,length,2);
         }
-        else if (bucket_state == BUCKET_IDLE)
+        else if (bucket_candidate == NULL &&
+         pending_bucket_requests == 0)
         {
             LCDClear();
             forward();
         }
     }
-
     if (stop_request_pending)
     {
         stop_request_pending = 0;
@@ -330,106 +339,116 @@ static void control_task(void)
     }
 }
 
+
+
+
 static void bucket_task(void)
 {
-    switch (bucket_state)
+    /*
+     * 1. Complete the previous object transfer.
+     */
+    if (transfer_active &&
+        (uint32_t)(millis_now() - transfer_start_ms)
+            >= OBJECT_TRANSFER_MS)
     {
-        case BUCKET_IDLE:
+        ObjectType completed_type =
+            bucket_in_transit->e.itemCode;
 
-            if (system_paused)
-                break;
+        if (completed_type == BLACK)
+            bl_count++;
+        else if (completed_type == ALUMINIUM)
+            al_count++;
+        else if (completed_type == WHITE)
+            wh_count++;
+        else if (completed_type == STEEL)
+            st_count++;
 
-            if (stop_armed && tim4_exp)
-                break;
+        free(bucket_in_transit);
+        bucket_in_transit = NULL;
 
-            if (pending_bucket_requests == 0 || isEmpty(&head))
-                break;
+        transfer_active = 0;
+    }
 
-            break_hi();
+    /*
+     * 2. Acquire the next object when INT3 has fired.
+     *
+     * This can happen while the previous object is still
+     * in transit.
+     */
+    if (bucket_candidate == NULL &&
+        pending_bucket_requests > 0 &&
+        !isEmpty(&head))
+    {
+        dequeue(&head, &bucket_candidate);
 
-            dequeue(&head, &active_object);
+        if (isEmpty(&head))
+            tail = NULL;
 
-            if (isEmpty(&head))
-                tail = NULL;
-
-            if (active_object == NULL)
-                break;
-
+        if (bucket_candidate != NULL)
+        {
             pending_bucket_requests--;
 
-            active_target = active_object->e.itemCode;
+            bucket_state = BUCKET_WAITING_FOR_ALIGNMENT;
+        }
+    }
 
-            active_entry = rotation_table[current_region][active_target];
+    /*
+     * 3. Respect pause and scheduled shutdown.
+     */
+    if (system_paused || (stop_armed && tim4_exp))
+    {
+        break_hi();
+        return;
+    }
 
-            bucket_deadline = millis_now() + 125U;
+    /*
+     * 4. Prepare and release the next object.
+     */
+    if (bucket_state == BUCKET_WAITING_FOR_ALIGNMENT)
+    {
 
-            bucket_state = OBJECT_FALLING;
+        /*
+         * Check the predicted position at object arrival.
+         */
+        if (stepper_is_position_valid(
+                bucket_candidate->e.itemCode,
+                OBJECT_TRANSFER_US))
+        {
+            if (transfer_active)
+                return;
+            /*
+             * Release the object and start its transfer timer.
+             */
+            forward();
 
-            break;
+            bucket_in_transit = bucket_candidate;
+            bucket_candidate = NULL;
 
-
-        case OBJECT_FALLING:
-            //start timer break high (done in main) until timer expires
-            //object considered to have fallen into bucket when timer expired
-            if ((int32_t)(millis_now() - bucket_deadline) >= 0)
-            {
-                if (active_entry.steps == 50 ||
-                    active_entry.steps == 100)
-                {
-                    if (stepper_start_scurve(
-                            active_entry.dir,
-                            active_entry.steps))
-                    {
-                        bucket_state = BUCKET_MOVING;
-                    }
-                }
-                else
-                {
-                    bucket_state = BUCKET_COMPLETE;
-                }
-            }
-
-            break;
-
-
-        case BUCKET_MOVING:
-            //checks the async done variable
-            //since interrupt tim5 interrupt writes
-            //and main reads -> have a shared resource
-            //need to make sure accesses are atomic (interrupts are briefly disabled while this is read) 
-            if (stepper_take_done())
-            {
-                bucket_state = BUCKET_COMPLETE;
-            }
-
-            break;
-
-
-        case BUCKET_COMPLETE:
-
-            current_region = active_target;
-
-            if (active_target == BLACK)
-                bl_count++;
-            else if (active_target == ALUMINIUM)
-                al_count++;
-            else if (active_target == WHITE)
-                wh_count++;
-            else if (active_target == STEEL)
-                st_count++;
-
-            free(active_object);
-            active_object = NULL;
+            transfer_start_ms = millis_now();
+            transfer_active = 1;
 
             bucket_state = BUCKET_IDLE;
+        }
+        else
+        {
+            StepperMotion motion;
+            stepper_get_motion(&motion);
 
-           if (!system_paused &&
-                pending_bucket_requests == 0 &&
-                !(stop_armed && tim4_exp))
+            uint8_t desired_dir =
+                bucket_choose_direction(
+                    bucket_candidate->e.itemCode
+                );
+
+            if (!motion.busy)
             {
-                forward();
+                stepper_start_continuous(desired_dir);
             }
-            break;
+            else if (motion.direction != desired_dir)
+            {
+                stepper_request_stop();
+            }
+        }
+      
     }
 }
 
@@ -574,8 +593,6 @@ ISR(INT1_vect)
     // Notify pause_task() that a falling edge occurred.
     pause_edge_pending = 1;
 }
-
-    //event_queue_push_isr(EVENT_PAUSE, 0, 0);
 
 ISR(INT0_vect)
 {
