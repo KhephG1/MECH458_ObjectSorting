@@ -305,17 +305,21 @@ static uint8_t predict_next_interval(
 {
     switch (*state) {
 
+
         case STEPPER_ACCEL:
 
             (*index)++;
 
-            if (*index < ACCEL_PROFILE_STEPS) {
-                *next_interval = stepper_accel_us[*index];
-            }
-            else if (stop_req) {
+            if (stop_req) {
+                /* Abort acceleration and begin deceleration. */
                 *state = STEPPER_DECEL;
-                *index = 0;
-                *next_interval = stepper_decel_us[0];
+
+                *index = DECEL_PROFILE_STEPS - *index;
+
+                *next_interval = stepper_decel_us[*index];
+            }
+            else if (*index < ACCEL_PROFILE_STEPS) {
+                *next_interval = stepper_accel_us[*index];
             }
             else {
                 *state = STEPPER_CRUISE;
@@ -323,7 +327,6 @@ static uint8_t predict_next_interval(
             }
 
             return 1;
-
 
         case STEPPER_CRUISE:
 
@@ -453,10 +456,11 @@ uint8_t stepper_predict_position_us(uint32_t time_ahead_us)
 }
 
 
-/* ---------------------------------------------------------
- * Target-position validation
- * --------------------------------------------------------- */
 
+// function to determine if the object should be dropped now based on lookahead prediction
+// a valid drop window is defined (center +/- 16 steps (15 degrees))
+// the function accepts the lookahead time (eg: 150ms)
+// returns a boolean yes or no answer
 uint8_t stepper_is_position_valid(
     ObjectType target,
     uint32_t time_ahead_us
@@ -468,7 +472,7 @@ uint8_t stepper_is_position_valid(
         100,  /* WHITE */
         150   /* STEEL */
     };
-
+    //invalid object !
     if (target > STEEL)
         return 0;
 
@@ -517,13 +521,17 @@ ISR(TIMER5_COMPA_vect)
 
             profile_index++;
 
-            if (profile_index < ACCEL_PROFILE_STEPS) {
-                next_interval = stepper_accel_us[profile_index];
-            }
-            else if (stop_requested) {
+            if (stop_requested) {
+                /* Abort acceleration and begin deceleration. */
                 stepper_state = STEPPER_DECEL;
-                profile_index = 0;
-                next_interval = stepper_decel_us[0];
+
+                profile_index =
+                    DECEL_PROFILE_STEPS - profile_index;
+
+                next_interval = stepper_decel_us[profile_index];
+            }
+            else if (profile_index < ACCEL_PROFILE_STEPS) {
+                next_interval = stepper_accel_us[profile_index];
             }
             else {
                 stepper_state = STEPPER_CRUISE;
@@ -532,7 +540,6 @@ ISR(TIMER5_COMPA_vect)
 
             OCR5A = next_interval - 1U;
             break;
-
 
         case STEPPER_CRUISE:
 

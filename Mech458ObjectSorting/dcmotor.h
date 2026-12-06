@@ -28,7 +28,7 @@
  * PWM duty cycle count corresponding approximately to 50% duty cycle.
  * Timer 0 is an 8-bit timer, so the duty cycle ranges from 0 to 255.
  */
-#define DUTY_PERCENT (141)
+#define DUTY_PERCENT (100)
 
 /* PRESCALER_3kHZ
  * Timer 0 prescaler value used to configure the PWM frequency.

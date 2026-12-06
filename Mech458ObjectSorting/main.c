@@ -93,11 +93,15 @@ static uint8_t bucket_choose_direction(ObjectType target)
 
     uint8_t target_position = target_positions[target];
 
-    uint8_t cw_distance =
-        (target_position + 200U - motion.position_steps) % 200U;
+    //see the brainstorming notes / our original way of determining rotation direction
+    //we cant use the lookup table anymore since rotation angles are continuous not 50 100 150 etc
+    int16_t diff = (int16_t)target_position - (int16_t)motion.position_steps;
+    if (diff < 0) {
+        diff += STEPS_PER_REVOLUTION;
+    }
 
-    uint8_t ccw_distance =
-        (motion.position_steps + 200U - target_position) % 200U;
+    uint8_t cw_distance  = (uint8_t)diff;
+    uint8_t ccw_distance = (diff == 0) ? 0U : (STEPS_PER_REVOLUTION - (uint8_t)diff);
 
     return (cw_distance <= ccw_distance) ? CW : CCW;
 }
@@ -369,12 +373,7 @@ static void bucket_task(void)
         transfer_active = 0;
     }
 
-    /*
-     * 2. Acquire the next object when INT3 has fired.
-     *
-     * This can happen while the previous object is still
-     * in transit.
-     */
+    //we have a valid object, wait for stepper to align
     if (bucket_candidate == NULL &&
         pending_bucket_requests > 0 &&
         !isEmpty(&head))
@@ -392,57 +391,55 @@ static void bucket_task(void)
         }
     }
 
-    /*
-     * 3. Respect pause and scheduled shutdown.
-     */
+    //handles pause and rampdown cases
     if (system_paused || (stop_armed && tim4_exp))
     {
         break_hi();
         return;
     }
 
-    /*
-     * 4. Prepare and release the next object.
-     */
     if (bucket_state == BUCKET_WAITING_FOR_ALIGNMENT)
     {
-
-        /*
-         * Check the predicted position at object arrival.
-         */
+        //immediately check if the current position is already valid to drop
         if (stepper_is_position_valid(
                 bucket_candidate->e.itemCode,
                 OBJECT_TRANSFER_US))
         {
+            //no matter how fast the belt is going should
+            //enforce that at least lookahead time has elapsed between object drops. 
+            //the stepper fsm relies on this
             if (transfer_active)
                 return;
-            /*
-             * Release the object and start its transfer timer.
-             */
+            
+            //if the current position is valid, drop the object
             forward();
 
+            //assign the previousl dropped object to the current one
             bucket_in_transit = bucket_candidate;
             bucket_candidate = NULL;
-
+            //start the lookahead timer
             transfer_start_ms = millis_now();
             transfer_active = 1;
-
+            //reset the bucket fsm
             bucket_state = BUCKET_IDLE;
         }
         else
         {
+            //need to keep rotating
             StepperMotion motion;
             stepper_get_motion(&motion);
 
+            //based on the current object should we change directions
             uint8_t desired_dir =
                 bucket_choose_direction(
                     bucket_candidate->e.itemCode
                 );
-
+            //is the stepper not rotating? if not start rotating now
             if (!motion.busy)
             {
                 stepper_start_continuous(desired_dir);
             }
+            //otherwise tell the stepper to stop if we need a direction change
             else if (motion.direction != desired_dir)
             {
                 stepper_request_stop();
