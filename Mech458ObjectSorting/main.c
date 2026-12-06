@@ -1,6 +1,3 @@
-
-
-
 #include "adc.h"
 #include "breadboard_io.h"
 #include "dcmotor.h"
@@ -9,586 +6,264 @@
 #include "mtimer.h"
 #include "myutils.h"
 #include "stepper.h"
-#include "event_queue.h"
 #include <avr/interrupt.h>
 #include <avr/io.h>
 #include <stdlib.h>
 
-
-#define EV_REFLECTIVE _BV(0)
-#define EV_BUCKET     _BV(1)
-#define EV_PAUSE      _BV(2)
-#define EV_STOP       _BV(3)
-
-#define DEBOUNCE_MS (60)
-
 // global variable holds current state of system
-volatile uint8_t pending_events = 0;
+volatile State STATE;
 volatile uint8_t paused_flag = 1;
-
-volatile uint16_t min_Reading = 1023;
-
-volatile uint16_t button_1_debounce = 0;
-volatile uint8_t button_1_wait_release = 0;
-
-//debugging
-volatile uint8_t reflective_interrupt_count = 0;
-volatile uint8_t bucket_interrupt_count = 0;
-
-link *head;
-link *tail;
-
-static link *measurement_head;
-static link *measurement_tail;
-
-static uint8_t wh_count = 0;
-static uint8_t bl_count = 0;
-static uint8_t al_count = 0;
-static uint8_t st_count = 0;
-
-static uint8_t pending_bucket_requests = 0;
-static uint8_t pending_pause_events = 0;
-static uint8_t stop_request_pending = 0;
-
-static uint8_t system_paused = 0;
-static uint8_t stop_armed = 0;
-static uint8_t task_fault = 0;
-
-static void reflective_task(void);
-static void control_task(void);
-static void stop_task(void);
-static void reflective_task(void);
-static void event_task(void);
-static void bucket_task(void);
-
-static void pause_task(void);
-typedef enum
+volatile uint8_t rampdown_flag = 0; 
+int main(int argc, char *argv[])
 {
-    BUCKET_IDLE,
-    OBJECT_FALLING,
-    BUCKET_MOVING,
-    BUCKET_COMPLETE
-} BucketState;
 
-typedef enum {
-    PAUSE_IDLE,
-    PAUSE_DEBOUNCE_PRESS,
-    PAUSE_WAIT_RELEASE,
-    PAUSE_DEBOUNCE_RELEASE
-} PauseState;
-
-static PauseState pause_state = PAUSE_IDLE;
-
-static volatile uint8_t pause_edge_pending = 0;
-static uint32_t pause_timer = 0;
-
-
-static BucketState bucket_state = BUCKET_IDLE;
-
-static link *active_object = NULL;
-static ObjectType active_target;
-static table_entry active_entry;
-
-static uint32_t bucket_deadline;
-
-
-int main(void)
-{
     CLKPR = 0x80;
     CLKPR = 0x01;
 
-    cli();
-
+    link *head;
+    link *tail;
     setup(&head, &tail);
-    setup(&measurement_head, &measurement_tail);
 
-    event_queue_init();
+    STATE = 0;
+	uint8_t wh_count = 0;
+	uint8_t bl_count = 0;
+	uint8_t al_count = 0;
+	uint8_t st_count = 0;
+	
 
+    cli();
     init_breadboard_io();
     init_dcmotor(DUTY_PERCENT, PRESCALER_3kHZ);
-
-    if (init_adc_timed_capture(AVCC) != 0)
-    {
-        while (1);
-    }
-
+    // initialize adc
+    init_adc(ONE_SHOT, AVCC, ADC_IRQ_ENABLE, ADC_10_BITS);
+    // Initialize LCD module
     InitLCD(LS_BLINK | LS_ULINE);
     LCDClear();
-
-    LCDWriteStringXY(0, 0, "L Button");
-    LCDWriteStringXY(0, 1, "to Start!");
-
-    sei();
-
-    while ((PIND & 0x02) != 0);
-
+    LCDWriteStringXY(0,0,"L Button");
+    LCDWriteStringXY(0,1,"to Start!")
+    // wait for start button
+    sei(); // Note this sets the Global Enable for all interrupts
+    // home the bucket
+    while ((PIND & 0x2) != 0)
+        ;
     LCDClear();
-    LCDWriteStringXY(0, 0, "Started: Homing");
+    LCDWriteStringXY(0,0,"Started: Homing");
+    mTimer(100);
+    while ((PIND & 0x2) == 0)
+        ;
+    mTimer(100);
 
-    uTimer(50000);
+    EICRA |= _BV(ISC01) | _BV(ISC00);
+    EIMSK |= _BV(INT0);
 
-    while ((PIND & 0x02) == 0);
+    EICRA |= _BV(ISC11);
+    EIMSK |= _BV(INT1);
 
-    uTimer(50000);
+    EICRA |= _BV(ISC21) | _BV(ISC20);
+    EIMSK |= _BV(INT2);
+
+    EICRA |= _BV(ISC31);
+    EIMSK |= _BV(INT3);
 
     home_on_black();
-
-    LCDClear();
-    stepper_async_init();
-    init_system_tick();
-
-    // INT0: Rising edge
-    // INT1: Falling edge
-    // INT2: Any logical change
-    // INT3: Falling edge
-
-    EICRA = 0;
-    EICRA |=
-        _BV(ISC00) | _BV(ISC01) |
-        _BV(ISC11) |
-        _BV(ISC20) |
-        _BV(ISC31);
-
-    EIFR = _BV(INTF0) |
-           _BV(INTF1) |
-           _BV(INTF2) |
-           _BV(INTF3);
-
-    EIMSK |= _BV(INT0) |
-             _BV(INT1) |
-             _BV(INT2) |
-             _BV(INT3);
-
+    // start the belt
     forward();
 
-    sei();
-
-    for (;;)
+POLLING_STAGE:
+    PORTL = 0 << 4;
+    switch (STATE)
     {
-        if (event_queue_overflow || task_fault)
-        {
-            break_hi();
-            cli();
-
-            LCDClear();
-            LCDWriteStringXY(0, 0, "TASK FAULT");
-
-            while (1);
+    case (POLLING):
+        if(tim4_exp == 1){
+            goto RAMPDOWN;
         }
-
-        event_task();
-        bucket_task();
-        reflective_task();
-        control_task();
-        pause_task();
-        stop_task();
-        //button 2 is a kill switch. no need to reenable interrupt
-    }
-}
-
-static void event_task(void)
-{
-    link *event_node = NULL;
-
-    if (!event_queue_pop(&event_node))
-        return;
-
-    switch (event_node->e.event_type)
-    {
-        case EVENT_REFLECTIVE:
-
-            event_node->next = NULL;
-            //reflective stage done -> enqueue measurement into measurement queue
-            enqueue(
-                &measurement_head,
-                &measurement_tail,
-                &event_node
-            );
-
-            return;
-
-        case EVENT_BUCKET:
-            pending_bucket_requests++;
-            break;
-        case EVENT_PAUSE:
-
-            pending_pause_events++;
-            break;
-
-        case EVENT_STOP:
-
-            stop_request_pending = 1;
-            break;
+        goto POLLING_STAGE;
+        break;
+    case (REFLECTIVE):
+        goto REFLECTIVE_STAGE;
+        break;
+    case (BUCKET):
+        goto BUCKET_STAGE;
+        break;
+    case (PAUSED):
+        goto PAUSED;
+        break;
+    default:
+        goto POLLING_STAGE;
+        break;
     }
 
-    event_queue_release(event_node);
-}
-
-static void reflective_task(void)
-{
-    link *record = NULL;
-
-    dequeue(&measurement_head, &record);
-
-    if (record == NULL)
-        return;
-
-    if (isEmpty(&measurement_head))
-    {
-        measurement_tail = NULL;
-    }
-
-    if (record->e.adc_samples != 0)
-    {
-        link *NewLink = NULL;
-        initLink(&NewLink);
-
-        if (NewLink == NULL)
-        {
-            event_queue_release(record);
-            task_fault = 1;
-            return;
-        }
-
-        uint16_t minimum = record->e.adc_min;
-        if(!stop_armed){
-            LCDClear();
-            LCDWriteStringXY(0, 0, "CODE:");
-            LCDWriteIntXY(7, 0, minimum, 4);
-        }
-        if (minimum < 283)
-        {
-            NewLink->e.itemCode = ALUMINIUM;
-            if(!stop_armed){
-                LCDWriteStringXY(0, 1, "ALUMINIUM");
-            }
-        }
-        else if (minimum < 727)
-        {
-            NewLink->e.itemCode = STEEL;
-            if(!stop_armed){
-                LCDWriteStringXY(0, 1, "STEEL");
-            }
-        }
-        else if (minimum < 960)
-        {
-            NewLink->e.itemCode = WHITE;
-            if(!stop_armed){
-                LCDWriteStringXY(0, 1, "WHITE");
-            }
-        }
-        else
-        {
-            NewLink->e.itemCode = BLACK;
-            if(!stop_armed){
-                LCDWriteStringXY(0, 1, "BLACK");
-            }
-
-        }
-
-        enqueue(&head, &tail, &NewLink);
-    }
-
-    event_queue_release(record);
-}
-static void control_task(void)
-{
-    if (pending_pause_events != 0)
-    {
-        pending_pause_events--;
-
-        system_paused = !system_paused;
-
-        if (system_paused)
-        {
-            break_hi();
-             uint8_t length = size(&head, &tail);
-            LCDClear();
-            LCDWriteStringXY(0,0,"W: B: S: A: U:");
-            LCDWriteIntXY(0,1,wh_count,2);
-            LCDWriteIntXY(3,1,bl_count,2);
-            LCDWriteIntXY(6,1,st_count,2);
-            LCDWriteIntXY(9,1,al_count,2);
-            LCDWriteIntXY(12,1,length,2);
-        }
-        else if (bucket_state == BUCKET_IDLE)
-        {
-            LCDClear();
-            forward();
-        }
-    }
-
-    if (stop_request_pending)
-    {
-        stop_request_pending = 0;
-
-        LCDClear();
-        LCDWriteStringXY(0, 0, "Stop in 5s");
-
-        mstartTimerOneShot(5000);
-        stop_armed = 1;
-    }
-}
-
-static void bucket_task(void)
-{
-    switch (bucket_state)
-    {
-        case BUCKET_IDLE:
-
-            if (system_paused)
-                break;
-
-            if (stop_armed && tim4_exp)
-                break;
-
-            if (pending_bucket_requests == 0 || isEmpty(&head))
-                break;
-
-            break_hi();
-
-            dequeue(&head, &active_object);
-
-            if (isEmpty(&head))
-                tail = NULL;
-
-            if (active_object == NULL)
-                break;
-
-            pending_bucket_requests--;
-
-            active_target = active_object->e.itemCode;
-
-            active_entry = rotation_table[current_region][active_target];
-
-            bucket_deadline = millis_now() + 125U;
-
-            bucket_state = OBJECT_FALLING;
-
-            break;
-
-
-        case OBJECT_FALLING:
-            //start timer break high (done in main) until timer expires
-            //object considered to have fallen into bucket when timer expired
-            if ((int32_t)(millis_now() - bucket_deadline) >= 0)
-            {
-                if (active_entry.steps == 50 ||
-                    active_entry.steps == 100)
-                {
-                    if (stepper_start_scurve(
-                            active_entry.dir,
-                            active_entry.steps))
-                    {
-                        bucket_state = BUCKET_MOVING;
-                    }
-                }
-                else
-                {
-                    bucket_state = BUCKET_COMPLETE;
-                }
-            }
-
-            break;
-
-
-        case BUCKET_MOVING:
-            //checks the async done variable
-            //since interrupt tim5 interrupt writes
-            //and main reads -> have a shared resource
-            //need to make sure accesses are atomic (interrupts are briefly disabled while this is read) 
-            if (stepper_take_done())
-            {
-                bucket_state = BUCKET_COMPLETE;
-            }
-
-            break;
-
-
-        case BUCKET_COMPLETE:
-
-            current_region = active_target;
-
-            if (active_target == BLACK)
-                bl_count++;
-            else if (active_target == ALUMINIUM)
-                al_count++;
-            else if (active_target == WHITE)
-                wh_count++;
-            else if (active_target == STEEL)
-                st_count++;
-
-            free(active_object);
-            active_object = NULL;
-
-            bucket_state = BUCKET_IDLE;
-
-           if (!system_paused &&
-                pending_bucket_requests == 0 &&
-                !(stop_armed && tim4_exp))
-            {
-                forward();
-            }
-            break;
-    }
-}
-
-static void do_rampdown(void)
-{
-    break_hi();
-
-    cli();
+REFLECTIVE_STAGE:
+    // set status LED for reflective stage
+    PORTL = 1 << 4;
 
     LCDClear();
-    LCDWriteStringXY(0, 0, "W: B: S: A:");
-    LCDWriteIntXY(0, 1, wh_count, 2);
-    LCDWriteIntXY(3, 1, bl_count, 2);
-    LCDWriteIntXY(6, 1, st_count, 2);
-    LCDWriteIntXY(9, 1, al_count, 2);
 
-    while (1);
-}
+    // variable to store lowest val seen by ADC
+    uint16_t min_Reading = 1023;
 
-static void pause_task(void)
-{
-    switch (pause_state)
+    // while an object is infront of sensor
+    while ((PIND & OR) != 0)
     {
-        case PAUSE_IDLE:
-
-            if (pause_edge_pending)
-            {
-                pause_edge_pending = 0;
-                pause_timer = millis_now();
-
-                pause_state = PAUSE_DEBOUNCE_PRESS;
-            }
-
-            break;
-
-
-        case PAUSE_DEBOUNCE_PRESS:
-
-            if ((uint32_t)(millis_now() - pause_timer) >= DEBOUNCE_MS)
-            {
-                // Button is active-low.
-                if (!(PIND & _BV(PD1)))
-                {
-                    // Valid press: generate exactly one pause event.
-                    event_queue_push_isr(EVENT_PAUSE, 0, 0);
-
-                    pause_state = PAUSE_WAIT_RELEASE;
-                }
-                else
-                {
-                    // The edge was caused by contact bounce.
-                    pause_state = PAUSE_IDLE;
-
-                    // Clear any pending interrupt before re-enabling.
-                    EIFR = _BV(INTF1);
-                    EIMSK |= _BV(INT1);
-                }
-            }
-
-            break;
-
-
-        case PAUSE_WAIT_RELEASE:
-
-            // Wait until the button goes high.
-            if (PIND & _BV(PD1))
-            {
-                pause_timer = millis_now();
-                pause_state = PAUSE_DEBOUNCE_RELEASE;
-            }
-
-            break;
-
-
-        case PAUSE_DEBOUNCE_RELEASE:
-
-            // If it goes low again, release was not stable.
-            if (!(PIND & _BV(PD1)))
-            {
-                pause_state = PAUSE_WAIT_RELEASE;
-            }
-            else if ((uint32_t)(millis_now() - pause_timer) >= DEBOUNCE_MS)
-            {
-                // Stable release: allow the next press to trigger INT1.
-                pause_state = PAUSE_IDLE;
-
-                EIFR = _BV(INTF1);
-                EIMSK |= _BV(INT1);
-            }
-
-            break;
-
-
-        default:
-            pause_state = PAUSE_IDLE;
-            break;
+        uint16_t result = read_adc();
+        if (result < min_Reading)
+        {
+            min_Reading = result;
+        }
     }
-}
 
-static void stop_task(void)
-{
-    if (stop_armed &&
-        tim4_exp)
+    link *NewLink;
+    initLink(&NewLink);
+
+    // Display min_Reading
+    LCDWriteStringXY(0, 0, "CODE:");
+    LCDWriteIntXY(7, 0, min_Reading, 4);
+
+    if (min_Reading < 283)
     {
-        do_rampdown();
+        // found aluminum!
+        NewLink->e.itemCode = ALUMINIUM;
+        LCDWriteStringXY(0, 1, "ALUMINUM");
     }
-}
-ISR(INT2_vect)
-{
-    reflective_interrupt_count++;  
-    uint16_t minimum;
-    uint16_t samples;
-
-    if (PIND & OR)
+    else if (min_Reading < 727)
     {
-        adc_capture_begin_isr();
+        // found steel!
+        NewLink->e.itemCode = STEEL;
+        LCDWriteStringXY(0, 1, "STEEL");
+    }
+    else if (min_Reading < 955)
+    {
+        // found white!
+        NewLink->e.itemCode = WHITE;
+        LCDWriteStringXY(0, 1, "WHITE");
     }
     else
     {
-        if (adc_capture_end_isr(&minimum, &samples))
-        {
-            event_queue_push_isr(
-                EVENT_REFLECTIVE,
-                minimum,
-                samples
-            );
-        }
+        NewLink->e.itemCode = BLACK;
+        LCDWriteStringXY(0, 1, "BLACK");
     }
+
+    enqueue(&head, &tail, &NewLink);
+
+    // Reset the state variable
+    STATE = POLLING;
+    goto POLLING_STAGE;
+
+BUCKET_STAGE:
+    // set status LED for bucket stage
+    PORTL = 2 << 4;
+    // an object has hit the EX sensor: stop the belt
+    break_hi();
+    link *current_object = NULL;
+    dequeue(&head, &current_object);
+    // if we just emptied the list be sure to reset tail!
+    if (isEmpty(&head))
+    {
+        tail = NULL;
+    }
+    // if this function is called but no elements are in the list,
+    // go back to polling stage
+    if (current_object == NULL)
+    {
+        forward();
+        STATE = POLLING;
+        goto POLLING_STAGE;
+    }
+
+    // LCDWriteInt(current_object->e.itemCode, 1);
+    ObjectType target = current_object->e.itemCode;
+	
+
+		
+    // look in the rotation table for the amount of steps and direction we need
+    // to rotate
+    table_entry entry = rotation_table[current_region][target];
+    if (entry.steps == 50)
+    {
+        stepper_step = s_curve_50(entry.dir, stepper_step);
+    }
+    else if (entry.steps == 100)
+    {
+        stepper_step = s_curve_100(entry.dir, stepper_step);
+    }
+    // update the current region to the one we just rotated to
+    current_region = target;
+    LCDWriteIntXY(9, 1, current_region, 3);
+    forward();
+	
+	if(target == 0){
+		bl_count++;
+	}else if(target == 1){
+		al_count++;
+	}else if(target == 2){
+		wh_count++;
+	}else if(target == 3){
+		st_count++;
+	}
+    // make sure to free the memory for the link
+    free(current_object);
+    STATE = POLLING;
+    goto POLLING_STAGE;
+
+PAUSED:
+    if(paused_flag == 0){
+        break_hi();
+        uint8_t length = size(&head, &tail);
+        LCDClear();
+        LCDWriteStringXY(0,0,"W: B: S: A: U:");
+        LCDWriteIntXY(0,1,wh_count,2);
+        LCDWriteIntXY(3,1,bl_count,2);
+        LCDWriteIntXY(6,1,st_count,2);
+        LCDWriteIntXY(9,1,al_count,2);
+        LCDWriteIntXY(12,1,length,2);
+        paused_flag = 1;
+    }else{
+        forward();
+        LCDClear();
+        paused_flag = 0;
+    }
+    // todo implement paused
+    STATE = POLLING;
+    goto POLLING_STAGE;
+
+RAMPDOWN:
+    PORTL = 3 << 4;
+    break_hi();
+    cli();
+    LCDClear();
+    LCDWriteStringXY(0,0,"W: B: S: A:");
+    LCDWriteIntXY(0,1,wh_count,2);
+    LCDWriteIntXY(3,1,bl_count,2);
+    LCDWriteIntXY(6,1,st_count,2);
+    LCDWriteIntXY(9,1,al_count,2);
+    // todo implement end
+    return (0);
 }
 
-ISR(INT3_vect)
-{
-    bucket_interrupt_count++;
-    event_queue_push_isr(EVENT_BUCKET, 0, 0);
+ISR(INT0_vect) {
+    mTimer(20);
+    while((PIND & 0x01) == 1);
+    mTimer(20);
+    LCDClear();
+    LCDWriteStringXY(0,0,"Stop in 5s");
+    mstartTimerOneShot(5000);
 }
 
-ISR(INT1_vect)
-{
-    // Disable further interrupts until the button is released.
-    EIMSK &= ~_BV(INT1);
-
-    // Notify pause_task() that a falling edge occurred.
-    pause_edge_pending = 1;
+ISR(INT1_vect) {
+    mTimer(20);
+    while((PIND & 0x02) == 0);
+    mTimer(20);
+    STATE = PAUSED;
 }
 
-    //event_queue_push_isr(EVENT_PAUSE, 0, 0);
+ISR(INT2_vect) { STATE = REFLECTIVE; }
 
-ISR(INT0_vect)
-{
-    EIMSK &= ~_BV(INT0);
-    event_queue_push_isr(EVENT_STOP, 0, 0);
-}
+ISR(INT3_vect) { STATE = BUCKET; }
 
 ISR(BADISR_vect)
 {
     PORTL = 0xFF; // turn all status LED on
     // trap the program here
-    break_hi();
     while (1)
         ;
 }
-
