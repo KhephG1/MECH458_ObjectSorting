@@ -23,7 +23,7 @@
 #define DEBOUNCE_MS (60)
 
 
-#define OBJECT_TRANSFER_MS 150U
+#define OBJECT_TRANSFER_MS 130U
 #define OBJECT_TRANSFER_US 150000UL
 
 //FSM enums
@@ -52,6 +52,7 @@ static link *bucket_candidate = NULL;
 static link *bucket_in_transit = NULL;
 static uint32_t transfer_start_ms = 0;
 static uint8_t transfer_active = 0;
+static uint8_t stop_on_next = 0;
 //object queue
 link *head;
 link *tail;
@@ -283,7 +284,7 @@ static void reflective_task(void)
                 LCDWriteStringXY(0, 1, "STEEL");
             }
         }
-        else if (minimum < 960)
+        else if (minimum < 956)
         {
             NewLink->e.itemCode = WHITE;
             if(!stop_armed){
@@ -389,6 +390,13 @@ static void bucket_task(void)
             pending_bucket_requests--;
 
             bucket_state = BUCKET_WAITING_FOR_ALIGNMENT;
+        }
+        
+        if(!isEmpty(&head) && (firstValue(&head).itemCode ==  bucket_candidate->e.itemCode )){
+            stop_on_next = 1;
+        }else if(stop_on_next){
+            stepper_request_stop();
+            stop_on_next = 0;
         }
     }
 

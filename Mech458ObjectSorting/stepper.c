@@ -65,17 +65,17 @@ const uint8_t portA_table[4] = {
 
 /* Reusable acceleration stage: play once */
 static const uint16_t stepper_accel_us[20] = {
-    20953, 20374, 18784, 16497, 14146, 12112, 10481, 9209, 8225, 7460,
-    6865, 6402, 6042, 5765, 5557, 5406, 5303, 5241, 5210, 5201
+    20951, 20349, 18707, 16367, 13987, 11945, 10319, 9056, 8082, 7327,
+    6740, 6283, 5928, 5656, 5451, 5303, 5202, 5140, 5110, 5101
 };
 
 /* Reusable cruise stage: repeat this interval */
-static const uint16_t stepper_cruise_interval_us = 5200;
+static const uint16_t stepper_cruise_interval_us = 5100;
 
 /* Reusable deceleration stage: play once */
 static const uint16_t stepper_decel_us[20] = {
-    5201, 5210, 5241, 5303, 5406, 5557, 5765, 6042, 6402, 6865,
-    7460, 8225, 9209, 10481, 12112, 14146, 16497, 18784, 20374, 20953
+    5101, 5110, 5140, 5202, 5303, 5451, 5656, 5928, 6283, 6740,
+    7327, 8082, 9056, 10319, 11945, 13987, 16367, 18707, 20349, 20951
 };
 
 /* ---------------------------------------------------------
