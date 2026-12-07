@@ -18,7 +18,6 @@
 #include "myutils.h"
 #include "mtimer.h"
 
-#define STEPS_PER_REVOLUTION       200U
 #define BUCKET_ACCEPTANCE_STEPS    16U
 
 #define ACCEL_PROFILE_STEPS        20U
@@ -63,23 +62,21 @@ const uint8_t portA_table[4] = {
 
 /* ---------------------------------------------------------
  * Generated motion profiles
- * --------------------------------------------------------- */
 
-static const uint16_t stepper_accel_us[ACCEL_PROFILE_STEPS] = {
-    20965, 20533, 19298, 17397, 15292,
-    13347, 11709, 10388, 9339, 8511,
-    7859, 7346, 6945, 6635, 6402,
-    6232, 6117, 6046, 6011, 6001
+ /* Reusable acceleration stage: play once */
+static const uint16_t stepper_accel_us[20] = {
+    20947, 20295, 18540, 16092, 13656, 11604, 9989, 8747, 7793, 7058,
+    6487, 6044, 5700, 5437, 5239, 5096, 4998, 4939, 4910, 4901
 };
 
-static const uint16_t stepper_decel_us[DECEL_PROFILE_STEPS] = {
-    6001, 6011, 6046, 6117, 6232,
-    6402, 6635, 6945, 7346, 7859,
-    8511, 9339, 10388, 11709, 13347,
-    15292, 17397, 19298, 20533, 20965
-};
+/* Reusable cruise stage: repeat this interval */
+static const uint16_t stepper_cruise_interval_us = 4900;
 
-static const uint16_t stepper_cruise_interval_us = 6000U;
+/* Reusable deceleration stage: play once */
+static const uint16_t stepper_decel_us[20] = {
+    4901, 4910, 4939, 4998, 5096, 5239, 5437, 5700, 6044, 6487,
+    7058, 7793, 8747, 9989, 11604, 13656, 16092, 18540, 20295, 20947
+};
 
 /* ---------------------------------------------------------
  * Position and motor sequencing

@@ -8,6 +8,7 @@
 #define CW  0
 #define CCW 1
 
+#define STEPS_PER_REVOLUTION       200U
 typedef enum {
     STEPPER_IDLE,
     STEPPER_ACCEL,
