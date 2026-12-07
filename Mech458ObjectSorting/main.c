@@ -315,6 +315,7 @@ static void control_task(void)
         if (system_paused)
         {
             break_hi();
+            stepper_request_stop();
              uint8_t length = size(&head, &tail);
             LCDClear();
             LCDWriteStringXY(0,0,"W: B: S: A: U:");

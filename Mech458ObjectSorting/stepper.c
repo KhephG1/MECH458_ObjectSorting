@@ -63,19 +63,19 @@ const uint8_t portA_table[4] = {
 /* ---------------------------------------------------------
  * Generated motion profiles
 
- /* Reusable acceleration stage: play once */
+/* Reusable acceleration stage: play once */
 static const uint16_t stepper_accel_us[20] = {
-    20947, 20295, 18540, 16092, 13656, 11604, 9989, 8747, 7793, 7058,
-    6487, 6044, 5700, 5437, 5239, 5096, 4998, 4939, 4910, 4901
+    20953, 20374, 18784, 16497, 14146, 12112, 10481, 9209, 8225, 7460,
+    6865, 6402, 6042, 5765, 5557, 5406, 5303, 5241, 5210, 5201
 };
 
 /* Reusable cruise stage: repeat this interval */
-static const uint16_t stepper_cruise_interval_us = 4900;
+static const uint16_t stepper_cruise_interval_us = 5200;
 
 /* Reusable deceleration stage: play once */
 static const uint16_t stepper_decel_us[20] = {
-    4901, 4910, 4939, 4998, 5096, 5239, 5437, 5700, 6044, 6487,
-    7058, 7793, 8747, 9989, 11604, 13656, 16092, 18540, 20295, 20947
+    5201, 5210, 5241, 5303, 5406, 5557, 5765, 6042, 6402, 6865,
+    7460, 8225, 9209, 10481, 12112, 14146, 16497, 18784, 20374, 20953
 };
 
 /* ---------------------------------------------------------

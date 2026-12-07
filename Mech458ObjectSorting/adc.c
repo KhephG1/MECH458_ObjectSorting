@@ -29,7 +29,7 @@ static volatile uint8_t capture_active = 0;
 static volatile uint16_t capture_min = 1023;
 static volatile uint16_t capture_samples = 0;
 
-#define ADC_SAMPLE_OCR2A 38
+#define ADC_SAMPLE_OCR2A 25
 
 int16_t init_adc(ADC_MODE_t mode, ADC_VREF_t vref, ADC_INTERRUPT_STATUS_t irq,
                  ADC_BITWIDTH_t bits)
