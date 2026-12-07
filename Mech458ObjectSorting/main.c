@@ -374,11 +374,15 @@ static void bucket_task(void)
 
         transfer_active = 0;
     }
+    //queue empty, and stepper moving? stop the stepper
+    StepperMotion mot;
+    stepper_get_motion(&mot)
+    if(mot.busy && isEmpty(&head)){
+        stepper_request_stop();
 
     //we have a valid object, wait for stepper to align
-    if (bucket_candidate == NULL &&
-        pending_bucket_requests > 0 &&
-        !isEmpty(&head))
+    }else if (bucket_candidate == NULL &&
+        pending_bucket_requests > 0)
     {
         dequeue(&head, &bucket_candidate);
 

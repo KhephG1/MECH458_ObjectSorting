@@ -216,8 +216,7 @@ uint8_t stepper_start_continuous(uint8_t dir)
  * Request a controlled stop.
  *
  * The currently scheduled step is allowed to occur.
- * Deceleration begins after that step, or after acceleration
- * completes if the request was made during acceleration.
+ * Deceleration begins after that step
  */
 uint8_t stepper_request_stop(void)
 {
@@ -519,7 +518,7 @@ ISR(TIMER5_COMPA_vect)
             profile_index++;
 
             if (stop_requested) {
-                /* Abort acceleration and begin deceleration. */
+                //stop accelerating and start decelerating
                 stepper_state = STEPPER_DECEL;
 
                 profile_index =
