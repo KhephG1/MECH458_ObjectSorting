@@ -65,48 +65,5 @@ typedef enum
  */
 void init_breadboard_io();
 
-/* write_red_leds
- * Writes an 8-bit value to the red LED bank connected to Port C.
- *
- * value: Bit pattern corresponding to the desired LED states.
- *        Each bit controls one red LED.
- */
-void write_red_leds(uint8_t value);
-
-/* write_yg_leds
- * Writes a 4-bit value to the yellow/green LED bank connected to Port L.
- * The lower four bits of value are shifted into the upper nibble of PORTL.
- * Other bits of PORTL are preserved.
- *
- * value: 4-bit LED pattern (0x0-0xF).
- */
-void write_yg_leds(uint8_t value);
-
-/* read_switches
- * Reads the switch states and stores them in the provided buffer.
- *
- * buf: Pointer to the buffer in which switch states will be stored.
- */
-void read_switches(uint8_t *buf);
-
-/* read_pb1
- * Reads the state of push button 1 (PAUSE) connected to PD0.
- *
- * polarity: ACTIVE_HIGH returns 1 when the pin is high.
- *           ACTIVE_LOW returns 1 when the pin is low.
- *
- * Returns 1 if the button is active and 0 otherwise.
- */
-uint8_t read_pb1(PB_POLARITY_t polarity);
-
-/* read_pb2
- * Reads the state of push button 2 (RAMP_DOWN) connected to PD1.
- *
- * polarity: ACTIVE_HIGH returns 1 when the pin is high.
- *           ACTIVE_LOW returns 1 when the pin is low.
- *
- * Returns 1 if the button is active and 0 otherwise.
- */
-uint8_t read_pb2(PB_POLARITY_t polarity);
 
 #endif

@@ -2,13 +2,9 @@
  * ADC driver for the ATmega328P
  * - Supports 8-bit and 10-bit ADC resolution
  * - Configurable ADC reference voltage (AREF, AVCC, internal 1.1V, or 2.56V)
- * - One-shot and continuous conversion modes
+ * - One-shot and continuous conversion modes (continuous conversion uses Timer 2 to set the sampling rate)
  * - Optional ADC conversion-complete interrupt
  * - Converts ADC codes to voltage
- *
- * The ADC operates with a prescaler of 16 for 8-bit resolution and 64 for
- * 10-bit resolution. In continuous mode, conversions are triggered
- * automatically and the ADC ISR stores the latest result in ADC_result.
  *
  * MECH 458, Fall 2026, Khephren Gould & Clifton Tollefson
  */
@@ -42,48 +38,63 @@ typedef enum
     ADC_IRQ_DISABLE = 0,
 } ADC_INTERRUPT_STATUS_t;
 
-/* init_adc
- * Initializes the ADC with the specified conversion mode, reference voltage,
- * interrupt configuration, and resolution.
- *
- * mode: ONE_SHOT for manually triggered conversions or CONTINUOUS for
- *       automatically triggered conversions
- * vref: ADC reference voltage (AREF, AVCC, V1_1, or V2_56)
- * irq:  Enables or disables the ADC conversion-complete interrupt
- * bits: ADC_8_BITS or ADC_10_BITS
- *
- * Returns 0 on success or -1 if an invalid reference voltage is specified.
- */
-int16_t init_adc(ADC_MODE_t mode, ADC_VREF_t vref, ADC_INTERRUPT_STATUS_t irq,
-                 ADC_BITWIDTH_t bits);
-
-/* read_adc
- * Reads the ADC conversion result.
+/**
+ * @brief Reads the ADC conversion result.
  *
  * In ONE_SHOT mode, starts a conversion and blocks until it completes.
- * In CONTINUOUS mode, returns the latest conversion result if it is available,
- * otherwise returns -1. The result-available flag is cleared when read.
+ * In CONTINUOUS mode, returns the latest conversion result if available.
+ * The result-available flag is cleared when the result is read.
  *
- * Returns the ADC code (0-255 for 8-bit or 0-1023 for 10-bit resolution),
- * or -1 if no result is available in continuous mode.
+ * @return ADC conversion code (0–255 for 8-bit or 0–1023 for 10-bit
+ *         resolution), or -1 if no result is available in continuous mode.
  */
-int16_t read_adc();
+int16_t read_adc(void);
 
-/* adc_code_to_volts
- * Converts an ADC conversion code into the corresponding input voltage.
+/**
+ * @brief Converts an ADC conversion code into an input voltage.
  *
- * adc_code: ADC conversion result (0-255 for 8-bit or 0-1023 for 10-bit)
+ * Calculates the estimated voltage at the ADC input using the reference
+ * voltage and resolution configured by init_adc().
  *
- * Returns the estimated voltage at the ADC input in volts, using the
- * reference voltage configured by init_adc().
+ * @param adc_code ADC conversion result (0–255 for 8-bit or 0–1023
+ *                 for 10-bit resolution).
+ *
+ * @return Estimated ADC input voltage in volts.
  */
 float adc_code_to_volts(int16_t adc_code);
 
-int16_t init_adc_timed_capture(ADC_VREF_t vref);
+/**
+ * @brief Initializes and configures the ADC peripheral.
+ *
+ * Configures the ADC reference voltage, conversion resolution,
+ * operating mode, and conversion-complete interrupt according to
+ * the selected configuration.
+ *
+ * @return Status code indicating whether ADC initialization succeeded.
+ */
+int16_t init_adc(void);
 
-void adc_capture_begin_isr(void);
+/**
+ * @brief Begins an ADC capture operation from an ISR.
+ *
+ * Initializes the capture state used to accumulate ADC measurements,
+ * including the minimum ADC value and sample count.
+ */
+void adc_capture_begin(void);
 
-uint8_t adc_capture_end_isr(
+/**
+ * @brief Ends an ADC capture operation and retrieves its measurements.
+ *
+ * Returns the minimum ADC value and total number of samples collected
+ * during the capture interval.
+ *
+ * @param minimum Pointer to receive the minimum ADC value.
+ * @param samples Pointer to receive the number of samples collected.
+ *
+ * @return 1 if the capture results were successfully retrieved,
+ *         or 0 if the operation could not be completed.
+ */
+uint8_t adc_capture_end(
     uint16_t *minimum,
     uint16_t *samples
 );

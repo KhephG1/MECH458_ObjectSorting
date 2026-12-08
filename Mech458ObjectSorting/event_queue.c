@@ -5,6 +5,9 @@
 static link *event_head;
 static link *event_tail;
 
+//an array based queue instead of a malloc based one
+//we should never have anything close to 32 unprocessed events at one time
+//Unlike dynamic allocation (malloc), no risk of memory leak or use after free 
 static link event_pool[EVENT_POOL_SIZE];
 static link *free_nodes[EVENT_POOL_SIZE];
 

@@ -24,7 +24,8 @@
 
 
 #define OBJECT_TRANSFER_MS 130U
-#define OBJECT_TRANSFER_US 150000UL
+
+#define OBJECT_TRANSFER_US 130000UL
 
 //FSM enums
 typedef enum {
@@ -48,11 +49,10 @@ static volatile uint8_t pause_edge_pending = 0;
 static uint32_t pause_timer = 0;
 //bucket fsm
 static BucketState bucket_state = BUCKET_IDLE;
-static link *bucket_candidate = NULL;
-static link *bucket_in_transit = NULL;
+static link *current_object = NULL;
+static link *object_in_transit = NULL;
 static uint32_t transfer_start_ms = 0;
 static uint8_t transfer_active = 0;
-static uint8_t stop_on_next = 0;
 //object queue
 link *head;
 link *tail;
@@ -68,6 +68,7 @@ static uint8_t st_count = 0;
 static uint8_t pending_bucket_requests = 0;
 static uint8_t pending_pause_events = 0;
 static uint8_t stop_request_pending = 0;
+static uint8_t stop_on_next = 0;
 //debugging
 volatile uint8_t reflective_interrupt_count = 0;
 volatile uint8_t bucket_interrupt_count = 0;
@@ -113,19 +114,19 @@ int main(void)
     CLKPR = 0x01;
 
     cli();
-
+    //init classified object queue
     setup(&head, &tail);
+    //init adc measurement queue
     setup(&measurement_head, &measurement_tail);
-
+    //init event queue
     event_queue_init();
-
+    //init all I/O
     init_breadboard_io();
+    //initialize the rest of the hardware
     init_dcmotor(DUTY_PERCENT, PRESCALER_3kHZ);
-
-    if (init_adc_timed_capture(AVCC) != 0)
-    {
-        while (1);
-    }
+    stepper_init();
+    init_system_tick();
+    init_adc();
 
     InitLCD(LS_BLINK | LS_ULINE);
     LCDClear();
@@ -140,6 +141,7 @@ int main(void)
     LCDClear();
     LCDWriteStringXY(0, 0, "Started: Homing");
 
+    //wait for unpause, blocking debounce
     uTimer(50000);
 
     while ((PIND & 0x02) == 0);
@@ -149,8 +151,6 @@ int main(void)
     home_on_black();
 
     LCDClear();
-    stepper_async_init();
-    init_system_tick();
 
     // INT0: Rising edge
     // INT1: Falling edge
@@ -190,6 +190,7 @@ int main(void)
 
             while (1);
         }
+        //perform round robin scheduling of each task (just call one after the other
         event_task();
         control_task();
         bucket_task();
@@ -241,7 +242,7 @@ static void event_task(void)
 static void reflective_task(void)
 {
     link *record = NULL;
-
+    //take from the queue of adc measurements
     dequeue(&measurement_head, &record);
 
     if (record == NULL)
@@ -252,13 +253,15 @@ static void reflective_task(void)
         measurement_tail = NULL;
     }
 
+    //is the measurement valid?
     if (record->e.adc_samples != 0)
     {
         link *NewLink = NULL;
         initLink(&NewLink);
-
         if (NewLink == NULL)
         {
+        //malloc failed (the heap is probably full)
+        //since we cant fix this set task fault and stop the program
             event_queue_release(record);
             task_fault = 1;
             return;
@@ -270,6 +273,7 @@ static void reflective_task(void)
             LCDWriteStringXY(0, 0, "CODE:");
             LCDWriteIntXY(7, 0, minimum, 4);
         }
+        //classify the current measurement based on the minimum adc reading
         if (minimum < 274)
         {
             NewLink->e.itemCode = ALUMINIUM;
@@ -277,14 +281,14 @@ static void reflective_task(void)
                 LCDWriteStringXY(0, 1, "ALUMINIUM");
             }
         }
-        else if (minimum < 700)
+        else if (minimum < 727)
         {
             NewLink->e.itemCode = STEEL;
             if(!stop_armed){
                 LCDWriteStringXY(0, 1, "STEEL");
             }
         }
-        else if (minimum < 943.5)
+        else if (minimum < 940)
         {
             NewLink->e.itemCode = WHITE;
             if(!stop_armed){
@@ -299,20 +303,22 @@ static void reflective_task(void)
             }
 
         }
-
+        //add new link to object queue
         enqueue(&head, &tail, &NewLink);
     }
-
+    //free the node in the event queue
     event_queue_release(record);
 }
+//This task is responsible for handling pause and rampdown
 static void control_task(void)
 {
+    //has a pause event been dispatched?
     if (pending_pause_events != 0)
     {
         pending_pause_events--;
 
         system_paused = !system_paused;
-
+        //unpaused->paused = display outputs
         if (system_paused)
         {
             break_hi();
@@ -326,21 +332,24 @@ static void control_task(void)
             LCDWriteIntXY(9,1,al_count,2);
             LCDWriteIntXY(12,1,length,2);
         }
-        else if (bucket_candidate == NULL &&
+        //paused->unpaused = resume the program
+        else if (current_object == NULL &&
          pending_bucket_requests == 0)
         {
             LCDClear();
             forward();
         }
     }
+    //has rampdown been pressed?
     if (stop_request_pending)
     {
         stop_request_pending = 0;
 
         LCDClear();
         LCDWriteStringXY(0, 0, "Stop in 5s");
-
+        //set one shot timer for 5 seconds
         mstartTimerOneShot(5000);
+    
         stop_armed = 1;
     }
 }
@@ -350,15 +359,15 @@ static void control_task(void)
 
 static void bucket_task(void)
 {
-    /*
-     * 1. Complete the previous object transfer.
-     */
+    //lookahead time has passed since the previous object was seen
+    //this means the object has been processed and is now in the bucket
     if (transfer_active &&
         (uint32_t)(millis_now() - transfer_start_ms)
             >= OBJECT_TRANSFER_MS)
     {
+        //update global variables based on type of sorted object
         ObjectType completed_type =
-            bucket_in_transit->e.itemCode;
+            object_in_transit->e.itemCode;
 
         if (completed_type == BLACK)
             bl_count++;
@@ -369,29 +378,31 @@ static void bucket_task(void)
         else if (completed_type == STEEL)
             st_count++;
 
-        free(bucket_in_transit);
-        bucket_in_transit = NULL;
+        free(object_in_transit);
+        object_in_transit = NULL;
 
         transfer_active = 0;
     }
 
     //we have a valid object, wait for stepper to align
-    if (bucket_candidate == NULL &&
+    if (current_object == NULL &&
         pending_bucket_requests > 0)
     {
-        dequeue(&head, &bucket_candidate);
+        dequeue(&head, &current_object);
 
         if (isEmpty(&head))
             tail = NULL;
 
-        if (bucket_candidate != NULL)
+        if (current_object != NULL)
         {
             pending_bucket_requests--;
 
             bucket_state = BUCKET_WAITING_FOR_ALIGNMENT;
         }
         
-        if(!isEmpty(&head) && (firstValue(&head).itemCode ==  bucket_candidate->e.itemCode )){
+        //edge case: two of same objects in a row -> force the bucket to stop the bucket before dropping the second one
+        if(!isEmpty(&head) && (firstValue(&head).itemCode ==  current_object->e.itemCode )){
+            //set flag so that next time we dequeue an object the bucket stops
             stop_on_next = 1;
         }else if(stop_on_next){
             stepper_request_stop();
@@ -410,21 +421,16 @@ static void bucket_task(void)
     {
         //immediately check if the current position is already valid to drop
         if (stepper_is_position_valid(
-                bucket_candidate->e.itemCode,
+                current_object->e.itemCode,
                 OBJECT_TRANSFER_US))
         {
-            //no matter how fast the belt is going should
-            //enforce that at least lookahead time has elapsed between object drops. 
-            //the stepper fsm relies on this
-            if (transfer_active)
-                return;
             
             //if the current position is valid, drop the object
             forward();
 
-            //assign the previousl dropped object to the current one
-            bucket_in_transit = bucket_candidate;
-            bucket_candidate = NULL;
+            //current 
+            object_in_transit = current_object;
+            current_object = NULL;
             //start the lookahead timer
             transfer_start_ms = millis_now();
             transfer_active = 1;
@@ -440,7 +446,7 @@ static void bucket_task(void)
             //based on the current object should we change directions
             uint8_t desired_dir =
                 bucket_choose_direction(
-                    bucket_candidate->e.itemCode
+                    current_object->e.itemCode
                 );
             //is the stepper not rotating? if not start rotating now
             if (!motion.busy)
@@ -460,7 +466,7 @@ static void bucket_task(void)
 static void do_rampdown(void)
 {
     break_hi();
-
+    //disable all interrupts
     cli();
 
     LCDClear();
@@ -514,22 +520,15 @@ static void pause_task(void)
             }
 
             break;
-
-
         case PAUSE_WAIT_RELEASE:
-
             // Wait until the button goes high.
             if (PIND & _BV(PD1))
             {
                 pause_timer = millis_now();
                 pause_state = PAUSE_DEBOUNCE_RELEASE;
             }
-
             break;
-
-
         case PAUSE_DEBOUNCE_RELEASE:
-
             // If it goes low again, release was not stable.
             if (!(PIND & _BV(PD1)))
             {
@@ -545,8 +544,6 @@ static void pause_task(void)
             }
 
             break;
-
-
         default:
             pause_state = PAUSE_IDLE;
             break;
@@ -566,15 +563,17 @@ ISR(INT2_vect)
     reflective_interrupt_count++;  
     uint16_t minimum;
     uint16_t samples;
-
+    //on the rising edge start the adc
     if (PIND & OR)
     {
-        adc_capture_begin_isr();
+        adc_capture_begin();
     }
     else
     {
-        if (adc_capture_end_isr(&minimum, &samples))
+        //on the falling edge, stop the adc and record the minimum reading seen
+        if (adc_capture_end(&minimum, &samples))
         {
+            //queue an event to be handled by reflective stage
             event_queue_push_isr(
                 EVENT_REFLECTIVE,
                 minimum,
@@ -595,7 +594,7 @@ ISR(INT1_vect)
     // Disable further interrupts until the button is released.
     EIMSK &= ~_BV(INT1);
 
-    // Notify pause_task() that a falling edge occurred.
+    // Notify pause_task that a falling edge occurred.
     pause_edge_pending = 1;
 }
 

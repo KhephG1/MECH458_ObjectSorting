@@ -36,16 +36,6 @@ void reverse() { PORTB = (INA | ENA | ENB); }
 // Function stops the DC motor
 void break_hi() { PORTB = (INA | INB | ENA | ENB); }
 
-void set_direction_flag()
-{
-    // PORTL =
-    direction_flag = 1;
-}
-
-void clear_direction_flag() { direction_flag = 0; }
-
-uint8_t is_direction_flag() { return direction_flag; }
-
 static void init_TIM0()
 {
     // put TIM0 in Fast PWM mode (Step 1)

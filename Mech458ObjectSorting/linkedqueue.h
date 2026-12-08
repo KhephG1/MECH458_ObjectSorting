@@ -42,89 +42,111 @@ typedef struct link
     struct link *next;
 } link;
 
-/* initLink
- * Allocates a new queue node using malloc and points *newLink at it.
- * The next pointer is initialized to NULL, but the element fields are not.
+
+/**
+ * @brief Allocates and initializes a new queue node.
  *
- * newLink: Address of the pointer that receives the allocated node.
+ * Allocates memory for a new link using malloc() and stores its address
+ * through newLink. The next pointer is initialized to NULL, but the
+ * element fields are left uninitialized.
  *
- * The caller owns the allocated node and must eventually free it or pass it
- * to enqueue(). The caller should check for NULL in case malloc fails.
+ * @param newLink Address of the pointer that receives the allocated node.
+ *
+ * @note with great power comes great responsibility
+ * @note The caller owns the allocated node and must eventually free it
+ *       or transfer ownership to the queue using enqueue().
+ * @note The caller should check whether *newLink is NULL in case malloc()
+ *       fails.
  */
 void initLink(link **newLink);
 
-/* setup
- * Initializes an empty queue by setting both the head and tail pointers to
- * NULL. Should be called once before using the queue.
+
+/**
+ * @brief Removes all nodes from the queue and frees their memory.
  *
- * h: Address of the queue head pointer.
- * t: Address of the queue tail pointer.
+ * Traverses the queue, freeing every allocated node. Both the head
+ * and tail pointers are set to NULL after clearing.
+ *
+ * @param h Address of the queue head pointer.
+ * @param t Address of the queue tail pointer.
+ *
+ * @note All nodes previously belonging to the queue are freed.
  */
 void setup(link **h, link **t);
 
-/* clearQueue
- * Removes all nodes from the queue and frees their allocated memory.
- * Both the head and tail pointers are set to NULL after clearing.
+
+/**
+ * @brief Removes all nodes from the queue and frees their memory.
  *
- * h: Address of the queue head pointer.
- * t: Address of the queue tail pointer.
+ * Traverses the queue, freeing every allocated node. Both the head
+ * and tail pointers are set to NULL after clearing.
  *
- * All nodes previously belonging to the queue are freed.
+ * @param h Address of the queue head pointer.
+ * @param t Address of the queue tail pointer.
+ *
+ * @note All nodes previously belonging to the queue are freed.
  */
 void clearQueue(link **h, link **t);
 
-/* enqueue
- * Adds a node to the end of the FIFO queue by updating the tail pointer.
- * If the queue is empty, the new node becomes both the head and tail.
+/**
+ * @brief Adds a node to the end of the FIFO queue.
  *
- * h: Address of the queue head pointer.
- * t: Address of the queue tail pointer.
- * nL: Address of the pointer to the node being added.
+ * Appends the supplied node by updating the tail pointer. If the
+ * queue is empty, the new node becomes both the head and tail.
  *
- * The node is transferred to the queue. The caller should not independently
- * free or reuse it while it remains in the queue.
+ * @param h Address of the queue head pointer.
+ * @param t Address of the queue tail pointer.
+ * @param nL Address of the pointer to the node being added.
+ *
+ * @note Ownership of the node is transferred to the queue.
+ *       The caller must not independently free or reuse the node
+ *       while it remains in the queue.
  */
 void enqueue(link **h, link **t, link **nL);
 
-/* dequeue
- * Removes the node at the front of the FIFO queue and returns it through
- * deQueuedLink. The node is detached from the queue but is not freed.
+/**
+ * @brief Removes the node at the front of the FIFO queue.
  *
- * h: Address of the queue head pointer.
- * deQueuedLink: Address of the pointer that receives the removed node.
+ * Detaches the head node from the queue and returns its address
+ * through deQueuedLink. The node is not freed.
  *
- * The caller is responsible for freeing the returned node when finished.
- * If the queue becomes empty, the head pointer is set to NULL.
+ * @param h Address of the queue head pointer.
+ * @param deQueuedLink Address of the pointer that receives the removed node.
+ *
+ * @note The caller is responsible for freeing the returned node
+ *       when finished.
+ * @note If the queue becomes empty, the head pointer is set to NULL.
  */
 void dequeue(link **h, link **deQueuedLink);
 
-/* firstValue
- * Returns the element stored in the node at the front of the queue without
- * removing the node.
+/**
+ * @brief Retrieves the element at the front of the queue.
  *
- * h: Address of the queue head pointer.
+ * Returns the element stored in the head node without removing
+ * that node from the queue.
  *
- * Returns the element at the head of the queue.
- * The queue must not be empty when this function is called.
+ * @param h Address of the queue head pointer.
+ *
+ * @return Element stored at the front of the queue.
+ *
  */
 element firstValue(link **h);
 
-/* isEmpty
- * Checks whether the queue contains any nodes.
+/**
+ * @brief Checks whether the queue is empty.
  *
- * h: Address of the queue head pointer.
+ * @param h Address of the queue head pointer.
  *
- * Returns a nonzero value if the queue is empty, or 0 otherwise.
+ * @return Nonzero if the queue is empty, or 0 otherwise.
  */
 char isEmpty(link **h);
 
-/* size
- * Counts the number of nodes currently stored in the queue.
+/**
+ * @brief Checks whether the queue is empty.
  *
- * h: Address of the queue head pointer.
- * t: Address of the queue tail pointer.
+ * @param h Address of the queue head pointer.
  *
- * Returns the number of nodes in the queue as an integer.
+ * @return Nonzero if the queue is empty, or 0 otherwise.
  */
 int size(link **h, link **t);
 

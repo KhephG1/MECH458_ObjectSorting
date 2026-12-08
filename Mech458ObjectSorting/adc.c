@@ -145,7 +145,7 @@ float adc_code_to_volts(int16_t adc_code)
 
 
 
-int16_t init_adc_timed_capture(ADC_VREF_t vref)
+int16_t init_adc(ADC_VREF_t vref)
 {
     uint8_t ref_bits;
 
@@ -217,7 +217,7 @@ int16_t init_adc_timed_capture(ADC_VREF_t vref)
     return 0;
 }
 
-void adc_capture_begin_isr(void)
+void adc_capture_begin(void)
 {
     if (capture_active)
         return;
@@ -245,7 +245,7 @@ void adc_capture_begin_isr(void)
     }
 }
 
-uint8_t adc_capture_end_isr(
+uint8_t adc_capture_end(
     uint16_t *minimum,
     uint16_t *samples)
 {

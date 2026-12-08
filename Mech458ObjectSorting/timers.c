@@ -1,4 +1,4 @@
-/* mtimer.c
+/* timers.c
  *  Timer driver for the ATmega2560
  * - Blocking millisecond (mTimer) and microsecond (uTimer) delays using
  *   Timer 1 in CTC mode with a prescaler of 8, polling the compare match flag
@@ -12,9 +12,7 @@
 #include "mtimer.h"
 #include <avr/interrupt.h>
 #include <avr/io.h>
-// on avr you can use the ISR macro to assign a handler for your interrupts
-// you give the macro the vector that you would like your ISR to be triggered
-// for
+
 static volatile uint32_t system_millis = 0;
 // oneshot timer
 volatile uint8_t tim4_exp = 0;
@@ -23,7 +21,7 @@ ISR(TIMER4_COMPA_vect)
     TCCR4B = 0;
     tim4_exp = 1;
 }
-// autoreload timer
+// autoreload timer (used as system timer)
 volatile uint8_t tim3_exp = 0;
 ISR(TIMER3_COMPA_vect)
 {
@@ -56,25 +54,6 @@ void mstartTimerOneShot(uint16_t millis)
     TCNT4 = 0x0000;
     // start the timer with 1024 prescaler
     TCCR4B = _BV(WGM42) | _BV(CS42) | _BV(CS40);
-}
-// an asynchronous autoreload timer using the TIM3 peripheral
-// IMPORTANT: Max time is 8.19 seconds (with 8Mhz system clock)
-void mstartTimerAutoReload(uint16_t period_millis)
-{
-    tim4_exp = 0;
-    uint16_t counts = ms_to_ocr(period_millis);
-    // configure timer for autoreload mode
-    TCCR3B |= _BV(WGM32);
-    // enable output compare interrupts
-    TIMSK3 |= _BV(OCIE3A);
-    // set the output compare register to the desired counts
-    OCR3A = counts;
-    // clear any stale OCR interrupts
-    TIFR3 = _BV(OCF3A);
-    // ensure timer starts at 0
-    TCNT3 = 0x0000;
-    // start the timer with 1024 prescaler
-    TCCR3B = _BV(WGM32) | _BV(CS32) | _BV(CS30);
 }
 
 void uTimer(uint16_t count)
@@ -120,7 +99,17 @@ void mTimer(uint16_t count)
 }
 
 
-
+/**
+ * @brief Initializes the system millisecond tick timer.
+ *
+ * Configures Timer 3 in CTC mode with a prescaler of 8.
+ * With the 8 MHz system clock, the timer runs at 1 MHz.
+ * OCR3A = 999 produces a compare match every 1000 timer ticks,
+ * generating a 1 ms interrupt period.
+ *
+ * Enables the Timer 3 Compare Match A interrupt, which is used
+ * to maintain the system_millis counter.
+ */
 void init_system_tick(void)
 {
     TCCR3A = 0;

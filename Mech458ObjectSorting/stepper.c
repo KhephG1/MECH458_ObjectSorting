@@ -1,14 +1,16 @@
-
 /* stepper.c
- * Continuous stepper driver for the ATmega2560.
+ * Continuous stepper motor driver for the ATmega2560.
  *
- * - Full stepping through PORTA
- * - Timer5 CTC, 1 MHz timer clock
- * - Acceleration -> indefinite cruise -> deceleration
- * - Absolute bucket position tracking
- * - Future-position prediction
+ * - Full-step motor control through PORTA using a four-state full stepping sequence
+ * - Stepper S-curve implementation based on Timer5 CTC interrupt
+ * - Acceleration, indefinite cruise, and controlled deceleration profiles
+ * - Continuous rotation in clockwise (CW) or counterclockwise (CCW) directions
+ * - Absolute bucket position tracking with wraparound over one revolution
+ * - Future-position prediction based on the current motion profile and timer state
+ * - Function to check if object can be dropped based on predicted angle
+ * - Homing routine using the hardware input sensor
  *
- * MECH 458, Fall 2026
+ * MECH 458, Fall 2026, Khephren Gould & Clifton Tollefson
  */
 
 #include "stepper.h"
@@ -18,41 +20,29 @@
 #include "myutils.h"
 #include "mtimer.h"
 
+//Defines the window (center +/- acceptance steps) for which the stepper position is considered valid
+//for a given target region
 #define BUCKET_ACCEPTANCE_STEPS    16U
 
+//number of acceleration and deceleration steps
 #define ACCEL_PROFILE_STEPS        20U
 #define DECEL_PROFILE_STEPS        20U
 
-/* ---------------------------------------------------------
- * Driver state
- * --------------------------------------------------------- */
-
+//global variable to track the current step in the sequence (1,2,3,4)
 uint8_t stepper_step = 1;
-ObjectType current_region = BLACK;
 
 static volatile StepperState stepper_state = STEPPER_IDLE;
 
+//global variables to track current step, direction, and status
 static volatile uint8_t bucket_position_steps = 0;
 static volatile uint8_t stepper_direction = CW;
-
 static volatile uint8_t stepper_active = 0;
 static volatile uint8_t stop_requested = 0;
 
-/*
- * Index of the next profile interval to execute.
- *
- * During ACCEL:
- *   profile_index identifies the next acceleration interval.
- *
- * During DECEL:
- *   profile_index identifies the next deceleration interval.
- */
+//global variable to track what index should be used for accel / decel profiles
 static volatile uint8_t profile_index = 0;
 
-/* ---------------------------------------------------------
- * Motor phase sequence
- * --------------------------------------------------------- */
-
+//Full step stepper table
 const uint8_t portA_table[4] = {
     EN0_PIN | L1_PIN | EN1_PIN | L3_PIN,
     EN0_PIN | L2_PIN | EN1_PIN | L3_PIN,
@@ -60,37 +50,34 @@ const uint8_t portA_table[4] = {
     EN0_PIN | L1_PIN | EN1_PIN | L4_PIN
 };
 
-/* ---------------------------------------------------------
- * Generated motion profiles
-
-/* Reusable acceleration stage: play once */
+//acceleration profile in us
 static const uint16_t stepper_accel_us[20] = {
     20951, 20349, 18707, 16367, 13987, 11945, 10319, 9056, 8082, 7327,
     6740, 6283, 5928, 5656, 5451, 5303, 5202, 5140, 5110, 5101
 };
 
-/* Reusable cruise stage: repeat this interval */
+//cruise stage step time
 static const uint16_t stepper_cruise_interval_us = 5100;
 
-/* Reusable deceleration stage: play once */
+//deceleration profile (identical to acceleration profile)
 static const uint16_t stepper_decel_us[20] = {
     5101, 5110, 5140, 5202, 5303, 5451, 5656, 5928, 6283, 6740,
     7327, 8082, 9056, 10319, 11945, 13987, 16367, 18707, 20349, 20951
 };
 
-/* ---------------------------------------------------------
- * Position and motor sequencing
- * --------------------------------------------------------- */
-
+//helper function to update the position of the bucket based on current direction
 static inline void update_bucket_position(uint8_t dir)
 {
+    //clockwise, increment the position
     if (dir == CW) {
         bucket_position_steps++;
-
+        //wrap back to zero if greater than 200
         if (bucket_position_steps >= STEPS_PER_REVOLUTION)
             bucket_position_steps = 0;
     }
+    //counter clockwise, decrement the position
     else {
+        //wrap back to 199 if zero (200 = 0)
         if (bucket_position_steps == 0)
             bucket_position_steps = STEPS_PER_REVOLUTION - 1U;
         else
@@ -98,11 +85,12 @@ static inline void update_bucket_position(uint8_t dir)
     }
 }
 
-
+//figure out the next step in the profile
 uint8_t stepper_state_step(uint8_t current_step, uint8_t dir)
 {
     switch (current_step) {
         case 1:
+            //clockwise -> 2, counter clockwise -> wrap to 4
             return (dir == CW) ? 2 : 4;
 
         case 2:
@@ -115,16 +103,12 @@ uint8_t stepper_state_step(uint8_t current_step, uint8_t dir)
             return (dir == CW) ? 1 : 3;
 
         default:
-            return 1;
+            //invalid! return zero to indicate
+            return 0;
     }
 }
 
 
-/*
- * Execute one physical motor step.
- *
- * Called once at startup and subsequently by the Timer5 ISR.
- */
 static inline void execute_step(void)
 {
     stepper_step = stepper_state_step(
@@ -138,16 +122,11 @@ static inline void execute_step(void)
 }
 
 
-/* ---------------------------------------------------------
- * Timer configuration
- * --------------------------------------------------------- */
-
-void stepper_async_init(void)
+void stepper_init(void)
 {
     uint8_t old_sreg = SREG;
     cli();
 
-    /* Timer5 CTC mode, stopped. */
     TCCR5A = 0;
     TCCR5B = _BV(WGM52);
 
@@ -166,18 +145,18 @@ void stepper_async_init(void)
 }
 
 
-/* ---------------------------------------------------------
- * Continuous motion control
- * --------------------------------------------------------- */
 
 uint8_t stepper_start_continuous(uint8_t dir)
 {
-    if (dir != CW && dir != CCW)
+    //check for invalid direction
+    if (dir != CW && dir != CCW)    
         return 0;
 
+    //enter critical section
     uint8_t old_sreg = SREG;
     cli();
 
+    //stepper is busy! cant start it
     if (stepper_active) {
         SREG = old_sreg;
         return 0;
@@ -190,20 +169,17 @@ uint8_t stepper_start_continuous(uint8_t dir)
     stop_requested = 0;
     stepper_active = 1;
 
-    /*
-     * First step is immediate.
-     * The first acceleration interval determines the
-     * time until the second step.
-     */
     execute_step();
 
     TCNT5 = 0;
+    //assign next step duration to timer5 output compare register
     OCR5A = stepper_accel_us[0] - 1U;
 
     TIFR5 = _BV(OCF5A);
+    //enable timer 5 output compare interrupt
     TIMSK5 |= _BV(OCIE5A);
 
-    /* CTC mode, prescaler 8: 1 MHz timer clock. */
+    //start the timer in CTC mode
     TCCR5B = _BV(WGM52) | _BV(CS51);
 
     SREG = old_sreg;
@@ -212,14 +188,9 @@ uint8_t stepper_start_continuous(uint8_t dir)
 }
 
 
-/*
- * Request a controlled stop.
- *
- * The currently scheduled step is allowed to occur.
- * Deceleration begins after that step
- */
 uint8_t stepper_request_stop(void)
 {
+    //enter critical section
     uint8_t old_sreg = SREG;
     cli();
 
@@ -236,10 +207,6 @@ uint8_t stepper_request_stop(void)
 }
 
 
-/* ---------------------------------------------------------
- * Motion state access
- * --------------------------------------------------------- */
-
 uint8_t stepper_is_busy(void)
 {
     return stepper_active;
@@ -249,12 +216,12 @@ uint8_t stepper_is_busy(void)
 StepperState stepper_get_state(void)
 {
     StepperState result;
-
+    //enter critical section
     uint8_t old_sreg = SREG;
     cli();
 
     result = stepper_state;
-
+    //leave critical section
     SREG = old_sreg;
 
     return result;
@@ -266,32 +233,20 @@ void stepper_get_motion(StepperMotion *motion)
     if (motion == NULL)
         return;
 
+    //enter critical section (read the interrupt status register first)
     uint8_t old_sreg = SREG;
+    //clear the interrupt status register (which disables interrupts)
     cli();
 
     motion->position_steps = bucket_position_steps;
     motion->direction = stepper_direction;
     motion->busy = stepper_active;
     motion->state = stepper_state;
-
+    //restore the old interrupt configuration
     SREG = old_sreg;
 }
 
 
-/* ---------------------------------------------------------
- * Internal trajectory prediction helper
- * --------------------------------------------------------- */
-
-/*
- * Simulate the state transition immediately following a
- * predicted step.
- *
- * Returns:
- *   1 = another step is scheduled
- *   0 = motor stops after this step
- *
- * The same transition rules are used by the real ISR.
- */
 static uint8_t predict_next_interval(
     StepperState *state,
     uint8_t *index,
@@ -299,21 +254,24 @@ static uint8_t predict_next_interval(
     uint16_t *next_interval
 )
 {
+    //3 separate cases to handle
+    //1. accelerating
+    //2. cruising
+    //3. decelerating
     switch (*state) {
 
 
         case STEPPER_ACCEL:
-
             (*index)++;
 
             if (stop_req) {
-                /* Abort acceleration and begin deceleration. */
                 *state = STEPPER_DECEL;
-
+                //index is reversed for decel profile!
                 *index = DECEL_PROFILE_STEPS - *index;
-
+                //set next step time based on the decel profile
                 *next_interval = stepper_decel_us[*index];
             }
+            
             else if (*index < ACCEL_PROFILE_STEPS) {
                 *next_interval = stepper_accel_us[*index];
             }
@@ -355,11 +313,6 @@ static uint8_t predict_next_interval(
     }
 }
 
-
-/* ---------------------------------------------------------
- * Future position prediction
- * --------------------------------------------------------- */
-
 uint8_t stepper_predict_position_us(uint32_t time_ahead_us)
 {
     uint8_t position;
@@ -374,10 +327,9 @@ uint8_t stepper_predict_position_us(uint32_t time_ahead_us)
     uint8_t compare_pending;
 
     StepperState state;
-
-    /*
-     * Take an atomic snapshot of the motion and timer state.
-     */
+    //disable interrupts before reading the global variables
+    //we dont want the timer 5 interrupt to modify some of them 
+    //while we have already read others from the last step
     uint8_t old_sreg = SREG;
     cli();
 
@@ -391,33 +343,20 @@ uint8_t stepper_predict_position_us(uint32_t time_ahead_us)
     timer_count     = TCNT5;
     timer_compare   = OCR5A;
     compare_pending = (TIFR5 & _BV(OCF5A)) != 0;
-
+    //exit critical section
     SREG = old_sreg;
 
     if (!active)
         return position;
 
-    /*
-     * Time until the next physical step.
-     */
-    uint32_t time_remaining;
+    //find the time remaining in the current step 
+    uint32_t time_remaining = (uint32_t)(timer_compare - timer_count) + 1U;
 
-    if (compare_pending) {
-        time_remaining = 0;
-    }
-    else {
-        time_remaining =
-            (uint32_t)(timer_compare - timer_count) + 1U;
-    }
-
-    /*
-     * Simulate all step events inside the prediction window.
-     */
+    //count the number of steps until that will elapse until lookahead time is reached
     while (time_remaining <= time_ahead_us) {
-
+        //update time ahead based on the time elapsed in the current step
         time_ahead_us -= time_remaining;
-
-        /* Predict the physical step. */
+        //todo: this pattern is used in multiple places maybe make it a function
         if (direction == CW) {
             position++;
 
@@ -431,11 +370,10 @@ uint8_t stepper_predict_position_us(uint32_t time_ahead_us)
                 position--;
         }
 
+        //find the next interval time
         uint16_t next_interval;
 
-        /*
-         * Determine the interval following this predicted step.
-         */
+        //update the index and next interval time
         if (!predict_next_interval(
                 &state,
                 &index,
@@ -447,7 +385,7 @@ uint8_t stepper_predict_position_us(uint32_t time_ahead_us)
 
         time_remaining = next_interval;
     }
-
+    //return the predicted step position after time_ahead_us microseconds
     return position;
 }
 
@@ -484,29 +422,22 @@ uint8_t stepper_is_position_valid(
     else
         difference = target_position - predicted_position;
 
-    /* Shortest circular distance. */
     if (difference > STEPS_PER_REVOLUTION / 2U)
         difference = STEPS_PER_REVOLUTION - difference;
 
     return (difference <= BUCKET_ACCEPTANCE_STEPS);
 }
 
-
-/* ---------------------------------------------------------
- * Timer5 interrupt
- * --------------------------------------------------------- */
-
 ISR(TIMER5_COMPA_vect)
 {
     if (!stepper_active) {
+        //conifgure timer in CTC mode
         TCCR5B = _BV(WGM52);
+        //disable future interrupts (stepper is done)
         TIMSK5 &= ~_BV(OCIE5A);
         return;
     }
-
-    /*
-     * The timer event represents the next physical step.
-     */
+    //apply the outputs for the current step using portA table
     execute_step();
 
     uint16_t next_interval;
@@ -547,7 +478,7 @@ ISR(TIMER5_COMPA_vect)
             else {
                 next_interval = stepper_cruise_interval_us;
             }
-
+            //set output compare register based on next step time
             OCR5A = next_interval - 1U;
             break;
 
@@ -558,13 +489,15 @@ ISR(TIMER5_COMPA_vect)
 
             if (profile_index < DECEL_PROFILE_STEPS) {
                 next_interval = stepper_decel_us[profile_index];
+                //set output compare register based on next step time
                 OCR5A = next_interval - 1U;
             }
             else {
-                /* Deceleration has completed. */
+                //we are at the end of the decel profile -> the motor is stopped
                 TCCR5B = _BV(WGM52);
+                //disable future interrupts
                 TIMSK5 &= ~_BV(OCIE5A);
-
+                //stepper no longer active (accept future movement requests)
                 stepper_active = 0;
                 stepper_state = STEPPER_IDLE;
                 stop_requested = 0;
@@ -572,25 +505,13 @@ ISR(TIMER5_COMPA_vect)
             }
 
             break;
-
-
+            
         default:
-
-            TCCR5B = _BV(WGM52);
-            TIMSK5 &= ~_BV(OCIE5A);
-
-            stepper_active = 0;
-            stepper_state = STEPPER_IDLE;
-            stop_requested = 0;
-
             break;
     }
 }
 
-
-/* ---------------------------------------------------------
- * Homing
- * --------------------------------------------------------- */
+//simple blocking non s-curve rotation called by home on black
 uint8_t rotate(uint8_t dir, uint8_t steps, uint8_t current_step)
 {
     while (steps > 0)
@@ -599,23 +520,18 @@ uint8_t rotate(uint8_t dir, uint8_t steps, uint8_t current_step)
         current_step = stepper_state_step(current_step, dir);
         steps--;
         mTimer(15);
-    } // while
+    } 
     return current_step;
-} // rotate
+}
+
 
 int8_t home_on_black(void)
 {
+    //HE sensor is active low
     while ((PINF & HE) != 0) {
         stepper_step = rotate(CW, 1, stepper_step);
     }
-
-    uint8_t old_sreg = SREG;
-    cli();
-
+    //reset the current step position
     bucket_position_steps = 0;
-    current_region = BLACK;
-
-    SREG = old_sreg;
-
     return 0;
 }

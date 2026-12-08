@@ -1,4 +1,4 @@
-/* mtimer.h
+/* timers.h
  *  Timer driver for the ATmega2560
  * - Blocking millisecond (mTimer) and microsecond (uTimer) delays using
  *   Timer 1 in CTC mode with a prescaler of 8, polling the compare match flag
@@ -9,8 +9,8 @@
  *
  * MECH 458, Fall 2026, Khephren Gould & Clifton Tollefson  */
 
-#ifndef MTIMER_H
-#define MTIMER_H
+#ifndef TIMERS_H
+#define TIMERS_H
 #include "avr/io.h"
 
 /* tim3_exp, tim4_exp
@@ -27,10 +27,6 @@ extern volatile uint8_t tim4_exp;
  * timer ticks at 1 MHz and OCR1A = 0x03EB gives about 1.004 ms per count.
  *
  * count: Number of milliseconds to wait (0-65535)
- *
- * Polls OCF1A and returns once count periods have passed, so it needs no
- * interrupts. Timer 1 is shared with uTimer(), so only one blocking delay can
- * run at a time.
  */
 void mTimer(uint16_t count);
 
@@ -40,10 +36,6 @@ void mTimer(uint16_t count);
  * gives a delay of about count us.
  *
  * count: Number of microseconds to wait (0-65535)
- *
- * Polls OCF1A and returns when the compare match occurs. The function call
- * overhead adds a few us, which matters only for very short delays. Used by the
- * S-curve step delays.
  */
 void uTimer(uint16_t count);
 
@@ -54,9 +46,6 @@ void uTimer(uint16_t count);
  *
  * period_millis: Period in milliseconds. Values are limited to 1-8191, and the
  *                maximum is about 8.2 s with the 8 MHz clock.
- *
- * The timer keeps running until mtimerInit() stops it. The period is about
- * 2.4% longer than requested (see note below).
  */
 void mstartTimerAutoReload(uint16_t period_millis);
 
@@ -67,19 +56,32 @@ void mstartTimerAutoReload(uint16_t period_millis);
  *
  * millis: Delay in milliseconds. Values are limited to 1-8191, and the maximum
  *         is about 8.2 s with the 8 MHz clock.
- *
- * Clear tim4_exp before starting a new one-shot, or an old expiry will look
- * like a new one.
  */
 void mstartTimerOneShot(uint16_t millis);
 
-/* mtimerInit
- * Stops Timer 1, Timer 3 and Timer 4 by clearing their clock select bits.
- * Interrupt masks and the tim3_exp and tim4_exp flags are not changed.
+/**
+ * @brief Initializes the system millisecond tick timer.
+ *
+ * Configures Timer 3 in CTC mode with a prescaler of 8.
+ * With the 8 MHz system clock, the timer runs at 1 MHz.
+ * OCR3A = 999 produces a compare match every 1000 timer ticks,
+ * generating a 1 ms interrupt period.
+ *
+ * Enables the Timer 3 Compare Match A interrupt, which is used
+ * to maintain the system_millis counter.
  */
-void mtimerInit(void);
-
 void init_system_tick(void);
+
+/**
+ * @brief Retrieves the current system time in milliseconds.
+ *
+ * Atomically reads the 32-bit system_millis counter with global
+ * interrupts temporarily disabled to prevent an inconsistent read
+ * while the counter is being updated by an interrupt.
+ *
+ * @return Elapsed system time in milliseconds.
+ *
+ */
 uint32_t millis_now(void);
 
 #endif

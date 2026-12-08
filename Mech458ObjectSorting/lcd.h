@@ -1,9 +1,7 @@
 /* lcd.h
- *  Character LCD driver (HD44780 compatible, 2 lines) for the ATmega2560
+ *  Character LCD driver for the ATmega2560
  * - 4 bit interface on PORTC: data on PC0-PC3 (LCD D4-D7), RS on PC6, RW on PC5
  *   and E on PC7, set by the LCD_* defines below
- * - Every byte sent polls the LCD busy flag (LCDBusyLoop) instead of using
- *   fixed delays
  * - Helpers to write a string or an integer at the cursor, or at an x, y
  *   position through the LCDWriteStringXY and LCDWriteIntXY macros
  * - Uses the PORT, PIN and DDR macros from myutils.h and the _delay_us and
@@ -20,7 +18,6 @@
 //	#define F_CPU 12000000UL
 //	#define F_CPU 1000000UL		//Frequency of uC - AT90USB1287
 #define F_CPU 16000000UL // Frequency of uC - ATmega2560
-#endif
 /*_________________________________________________________________________________________*/
 
 /************************************************
