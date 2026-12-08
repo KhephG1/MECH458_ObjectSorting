@@ -270,21 +270,21 @@ static void reflective_task(void)
             LCDWriteStringXY(0, 0, "CODE:");
             LCDWriteIntXY(7, 0, minimum, 4);
         }
-        if (minimum < 283)
+        if (minimum < 274)
         {
             NewLink->e.itemCode = ALUMINIUM;
             if(!stop_armed){
                 LCDWriteStringXY(0, 1, "ALUMINIUM");
             }
         }
-        else if (minimum < 727)
+        else if (minimum < 700)
         {
             NewLink->e.itemCode = STEEL;
             if(!stop_armed){
                 LCDWriteStringXY(0, 1, "STEEL");
             }
         }
-        else if (minimum < 956)
+        else if (minimum < 943.5)
         {
             NewLink->e.itemCode = WHITE;
             if(!stop_armed){
@@ -374,14 +374,9 @@ static void bucket_task(void)
 
         transfer_active = 0;
     }
-    //queue empty, and stepper moving? stop the stepper
-    StepperMotion mot;
-    stepper_get_motion(&mot)
-    if(mot.busy && isEmpty(&head)){
-        stepper_request_stop();
 
     //we have a valid object, wait for stepper to align
-    }else if (bucket_candidate == NULL &&
+    if (bucket_candidate == NULL &&
         pending_bucket_requests > 0)
     {
         dequeue(&head, &bucket_candidate);
